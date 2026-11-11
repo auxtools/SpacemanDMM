@@ -57,6 +57,8 @@ pub struct Context {
     spacings: RefCell<std::collections::BTreeMap<Location, crate::lexer::Spacing>>,
     /// See [`Context::debug_line`].
     macro_closes: RefCell<std::collections::BTreeMap<Location, Location>>,
+    /// See [`Context::set_clamp_integer_literals`].
+    clamp_integer_literals: Cell<bool>,
     /// See [`Context::set_expansions_at_closing_line`].
     expansions_at_closing_line: Cell<bool>,
 }
@@ -112,6 +114,20 @@ impl Context {
     /// Set a severity at and above which errors will be printed immediately.
     pub fn set_print_severity(&mut self, print_severity: Option<Severity>) {
         self.print_severity = print_severity;
+    }
+
+    /// Enables or disables pre-515.1644 BYOND integer-literal clamping.
+    ///
+    /// When enabled, integer literals above `i32::MAX` clamp to `i32::MAX`,
+    /// including hexadecimal and octal forms. Exponent and decimal-point
+    /// forms are unaffected. Disabled by default.
+    pub fn set_clamp_integer_literals(&self, clamp: bool) {
+        self.clamp_integer_literals.set(clamp);
+    }
+
+    /// Returns whether pre-515.1644 integer-literal clamping is enabled.
+    pub fn clamp_integer_literals(&self) -> bool {
+        self.clamp_integer_literals.get()
     }
 
     /// Sets whether multiline macro call expansions are located at the
