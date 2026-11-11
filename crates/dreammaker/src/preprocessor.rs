@@ -43,6 +43,8 @@ pub struct Spelling {
     /// Source spelling of a literal when it differs from how the token
     /// prints.
     pub written: Option<Box<str>>,
+    /// Number of line breaks inside the token.
+    pub breaks: u32,
 }
 
 impl Define {
@@ -772,6 +774,7 @@ impl<'ctx> Preprocessor<'ctx> {
         Spelling {
             space_before,
             written: self.context.written_text(start),
+            breaks: self.context.token_breaks(start),
         }
     }
 
@@ -1315,6 +1318,7 @@ impl<'ctx> Preprocessor<'ctx> {
                             match located.token {
                                 Token![')'] | Token![,] if parens == 0 => {
                                     this_text.trailing = spelling.space_before;
+                                    this_text.trim_breaks(&this_arg);
                                     args.push(std::mem::take(&mut this_arg));
                                     arg_texts.push(std::mem::take(&mut this_text));
                                     if located.token == Token![')'] {
@@ -1327,6 +1331,10 @@ impl<'ctx> Preprocessor<'ctx> {
                                         Token![')'] => parens -= 1,
                                         _ => {},
                                     }
+                                    let mut spelling = spelling;
+                                    if token == Token!['\n'] {
+                                        spelling.breaks = 1;
+                                    }
                                     this_arg.push(token);
                                     this_text.spellings.push(spelling);
                                 },
@@ -1337,6 +1345,7 @@ impl<'ctx> Preprocessor<'ctx> {
                         if close.line != self.last_input_loc.line {
                             self.context.note_macro_close(self.last_input_loc, close);
                         }
+                        let close_line = self.context.debug_line(close);
 
                         // check for correct number of arguments
                         if variadic {
@@ -1498,6 +1507,7 @@ impl<'ctx> Preprocessor<'ctx> {
                             true => close,
                             false => self.last_input_loc,
                         };
+                        expansion.number_lines(close_line);
                         self.include_stack.stack.push(Include::Expansion {
                             //name: ident.to_owned(),
                             tokens: expansion.tokens,
@@ -1601,6 +1611,18 @@ struct ArgText {
 }
 
 impl ArgText {
+    /// Drops the line breaks before and after the argument, which DreamMaker
+    /// leaves out of its text.
+    fn trim_breaks(&mut self, tokens: &[Token]) {
+        let first = tokens.iter().position(|t| !t.is_whitespace());
+        let last = tokens.iter().rposition(|t| !t.is_whitespace());
+        for (i, spelling) in self.spellings.iter_mut().enumerate() {
+            if first.is_none_or(|first| i < first) || last.is_none_or(|last| i > last) {
+                spelling.breaks = 0;
+            }
+        }
+    }
+
     /// Joins the arguments for a variadic parameter into one argument with
     /// commas between them.
     fn join(parts: Vec<ArgText>) -> ArgText {
@@ -1678,6 +1700,7 @@ impl ExpansionBuilder {
             Spelling {
                 space_before,
                 written,
+                breaks: 0,
             },
         ));
     }
@@ -1724,6 +1747,47 @@ impl ExpansionBuilder {
             self.tokens.push_back((token, spelling));
         }
         self.pending = Some(String::new());
+    }
+
+    /// Replaces each `__LINE__` in the expansion with DreamMaker's line
+    /// number.
+    ///
+    /// DreamMaker rescans the expanded text, so line breaks substituted
+    /// before `__LINE__` (inside strings or between argument tokens) advance
+    /// the line number. Inside interpolated text, line breaks up to the end
+    /// of the text are counted.
+    fn number_lines(&mut self, close_line: u32) {
+        if self.tokens.iter().all(|(_, spelling)| spelling.breaks == 0) {
+            return;
+        }
+        let mut breaks = Vec::with_capacity(self.tokens.len());
+        let mut seen = 0;
+        let mut depth = 0usize;
+        let mut text_start = 0;
+        for (i, (token, spelling)) in self.tokens.iter().enumerate() {
+            breaks.push(seen);
+            seen += spelling.breaks;
+            match token {
+                Token::InterpStringBegin(_) => {
+                    if depth == 0 {
+                        text_start = i;
+                    }
+                    depth += 1;
+                },
+                Token::InterpStringEnd(_) if depth > 0 => {
+                    depth -= 1;
+                    if depth == 0 {
+                        breaks[text_start..].fill(seen);
+                    }
+                },
+                _ => {},
+            }
+        }
+        for ((token, _), breaks) in self.tokens.iter_mut().zip(breaks) {
+            if matches!(token, Token::Ident(ident, _) if *ident == ident!("__LINE__")) {
+                *token = Token::Int((close_line + breaks) as i32);
+            }
+        }
     }
 
     fn pop_back(&mut self) -> (Option<Token>, Option<Box<str>>) {

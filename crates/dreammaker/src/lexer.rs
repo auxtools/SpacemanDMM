@@ -761,6 +761,8 @@ pub struct Lexer<'ctx> {
     interp_stack: Vec<Interpolation>,
     /// Whitespace skipped since the last token.
     gap: Spacing,
+    /// Number of line breaks inside the token being read.
+    breaks: u32,
 }
 
 /// Whitespace between two tokens that column numbers cannot describe.
@@ -806,6 +808,7 @@ impl<'ctx> Lexer<'ctx> {
             at_line_head: true,
             close_allowed: true,
             gap: Spacing::default(),
+            breaks: 0,
             directive: Directive::None,
             interp_stack: Vec::new(),
         }
@@ -1231,7 +1234,12 @@ impl<'ctx> Lexer<'ctx> {
                     break;
                 },
                 b'\\' => backslash = true,
-                ch => buf.push(ch),
+                ch => {
+                    if ch == b'\n' {
+                        self.breaks += 1;
+                    }
+                    buf.push(ch)
+                },
             }
         }
 
@@ -1276,6 +1284,7 @@ impl<'ctx> Lexer<'ctx> {
     /// Reads a raw string and its source text beginning at `@`.
     fn read_raw_string(&mut self) -> (Token, String) {
         let (token, written) = self.read_raw_string_body();
+        self.breaks += written.iter().filter(|&&ch| ch == b'\n').count() as u32;
         (
             token,
             from_utf8_or_latin1([b"@".as_slice(), &written].concat()),
@@ -1402,6 +1411,10 @@ impl<'ctx> Lexer<'ctx> {
         let gap = std::mem::take(&mut self.gap);
         if gap.continuations > 0 || gap.written.contains('\t') {
             self.context.note_spacing(start, gap);
+        }
+        let breaks = std::mem::take(&mut self.breaks);
+        if breaks > 0 {
+            self.context.note_token_breaks(start, breaks);
         }
         let is_newline = matches!(token, Token!['\n']);
         LocatedToken {

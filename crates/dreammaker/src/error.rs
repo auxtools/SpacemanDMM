@@ -51,6 +51,8 @@ pub struct Context {
     ///
     /// Preserves formatting such as `1e3` and `1.0`.
     written_texts: RefCell<std::collections::BTreeMap<Location, Box<str>>>,
+    /// See [`Context::token_breaks`].
+    token_breaks: RefCell<std::collections::BTreeMap<Location, u32>>,
     /// See [`Context::spacing`].
     spacings: RefCell<std::collections::BTreeMap<Location, crate::lexer::Spacing>>,
     /// See [`Context::debug_line`].
@@ -372,6 +374,17 @@ impl Context {
             Some(close) => close.line,
             None => at.line,
         }
+    }
+
+    /// Records the number of line breaks inside the token at `at`.
+    pub(crate) fn note_token_breaks(&self, at: Location, breaks: u32) {
+        self.token_breaks.borrow_mut().insert(at, breaks);
+    }
+
+    /// Returns the number of line breaks inside the token at `at`, excluding
+    /// line continuations.
+    pub(crate) fn token_breaks(&self, at: Location) -> u32 {
+        self.token_breaks.borrow().get(&at).copied().unwrap_or(0)
     }
 
     /// Records the whitespace before the token at `at`.
