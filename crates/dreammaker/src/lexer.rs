@@ -1063,6 +1063,27 @@ impl<'ctx> Lexer<'ctx> {
                 }
                 return Token::Float(val);
             }
+            // DreamMaker reads overflowing hexadecimal literals of up to eight
+            // digits as floats (`0x80000000` becomes `2147483648`). Longer
+            // hexadecimal literals and octal literals above `i32::MAX` are
+            // rejected here. DreamMaker converts them differently (`0x100000000`
+            // becomes `2**60`).
+            if radix == 16
+                && buf.len() <= 9
+                && let Ok(val) = u32::from_str_radix(&buf, radix)
+            {
+                let float = val as f32;
+                if float as u64 != val as u64 {
+                    self.error(format!(
+                        "precision loss of integer constant: \"0x{}\" to {float}",
+                        &buf[1..]
+                    ))
+                    .with_severity(Severity::Warning)
+                    .with_errortype("integer_precision_loss")
+                    .register(self.context);
+                }
+                return Token::Float(float);
+            }
             self.context.register_error(self.error(format!(
                 "bad base-{radix} integer \"{buf}\": {original_error}"
             )));
