@@ -53,6 +53,10 @@ pub struct Context {
     written_texts: RefCell<std::collections::BTreeMap<Location, Box<str>>>,
     /// See [`Context::spacing`].
     spacings: RefCell<std::collections::BTreeMap<Location, crate::lexer::Spacing>>,
+    /// See [`Context::debug_line`].
+    macro_closes: RefCell<std::collections::BTreeMap<Location, Location>>,
+    /// See [`Context::set_expansions_at_closing_line`].
+    expansions_at_closing_line: Cell<bool>,
 }
 
 impl FileList {
@@ -106,6 +110,23 @@ impl Context {
     /// Set a severity at and above which errors will be printed immediately.
     pub fn set_print_severity(&mut self, print_severity: Option<Severity>) {
         self.print_severity = print_severity;
+    }
+
+    /// Sets whether multiline macro call expansions are located at the
+    /// closing parenthesis instead of the macro name.
+    ///
+    /// DreamMaker gives those tokens the line of the closing parenthesis in
+    /// debug information, so a compiler reproducing DreamMaker's line numbers
+    /// enables this option. Disabled by default so diagnostics and editor
+    /// features point to the macro name.
+    pub fn set_expansions_at_closing_line(&self, enabled: bool) {
+        self.expansions_at_closing_line.set(enabled);
+    }
+
+    /// Returns whether multiline macro call expansions are located at the
+    /// closing parenthesis.
+    pub fn expansions_at_closing_line(&self) -> bool {
+        self.expansions_at_closing_line.get()
     }
 
     /// Get the configuration.
@@ -335,6 +356,23 @@ impl Context {
 
     // ------------------------------------------------------------------------
     // Errors
+
+    /// Records the closing parenthesis location of a multiline macro call.
+    pub(crate) fn note_macro_close(&self, call: Location, close: Location) {
+        self.macro_closes.borrow_mut().entry(call).or_insert(close);
+    }
+
+    /// Returns the line DreamMaker gives code at `at` in debug information
+    /// and `__LINE__`.
+    ///
+    /// For a multiline macro call located at the macro name, this returns
+    /// the line of the closing parenthesis. Otherwise, it returns `at.line`.
+    pub fn debug_line(&self, at: Location) -> u32 {
+        match self.macro_closes.borrow().get(&at) {
+            Some(close) => close.line,
+            None => at.line,
+        }
+    }
 
     /// Records the whitespace before the token at `at`.
     pub(crate) fn note_spacing(&self, at: Location, spacing: crate::lexer::Spacing) {

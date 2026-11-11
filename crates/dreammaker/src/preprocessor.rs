@@ -1208,14 +1208,15 @@ impl<'ctx> Preprocessor<'ctx> {
                     self.push_output(Token::String(dm_path.into(), StringKind::Raw));
                     return Ok(());
                 } else if *ident == ident!("__LINE__") {
+                    let line = self.context.debug_line(self.last_input_loc);
                     let mut doc_collection = DocCollection::default();
                     doc_collection.push(DocComment {
                         kind: CommentKind::Line,
                         target: DocTarget::FollowingItem,
-                        text: self.last_input_loc.line.to_string().into(),
+                        text: line.to_string().into(),
                     });
                     self.annotate_macro(ident, Location::BUILTINS, Some(Rc::new(doc_collection)));
-                    self.push_output(Token::Int(self.last_input_loc.line as i32));
+                    self.push_output(Token::Int(line as i32));
                     return Ok(());
                 }
 
@@ -1290,7 +1291,7 @@ impl<'ctx> Preprocessor<'ctx> {
                         let mut this_text = ArgText::default();
                         let mut prev_end = None;
                         let mut parens = 0;
-                        loop {
+                        let close = loop {
                             let Some((located, spelling)) = self.include_stack.next_spelled()
                             else {
                                 return Err(self.error("unexpected EOF"));
@@ -1317,7 +1318,7 @@ impl<'ctx> Preprocessor<'ctx> {
                                     args.push(std::mem::take(&mut this_arg));
                                     arg_texts.push(std::mem::take(&mut this_text));
                                     if located.token == Token![')'] {
-                                        break;
+                                        break located.start;
                                     }
                                 },
                                 token => {
@@ -1330,6 +1331,11 @@ impl<'ctx> Preprocessor<'ctx> {
                                     this_text.spellings.push(spelling);
                                 },
                             }
+                        };
+                        // DreamMaker assigns a multiline macro call the line of its closing
+                        // parenthesis. A call inside an expansion keeps the outer call's line.
+                        if close.line != self.last_input_loc.line {
+                            self.context.note_macro_close(self.last_input_loc, close);
                         }
 
                         // check for correct number of arguments
@@ -1488,10 +1494,14 @@ impl<'ctx> Preprocessor<'ctx> {
                                 ),
                             }
                         }
+                        let location = match self.context.expansions_at_closing_line() {
+                            true => close,
+                            false => self.last_input_loc,
+                        };
                         self.include_stack.stack.push(Include::Expansion {
                             //name: ident.to_owned(),
                             tokens: expansion.tokens,
-                            location: self.last_input_loc,
+                            location,
                         });
                         return Ok(());
                     },
