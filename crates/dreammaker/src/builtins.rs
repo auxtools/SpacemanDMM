@@ -35,6 +35,7 @@ pub fn default_defines(defines: &mut DefineMap) {
                 Token![')'],
             ],
             docs: Default::default(),
+            spelling: Vec::new(),
         },
     );
 
@@ -68,6 +69,7 @@ pub fn default_defines(defines: &mut DefineMap) {
                 Token!['}'],
             ],
             docs: Default::default(),
+            spelling: Vec::new(),
         },
     );
 

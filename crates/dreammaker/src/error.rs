@@ -46,6 +46,13 @@ pub struct Context {
     errors: RefCell<Vec<DMError>>,
     /// Time spent reading from disk during preprocessing.
     io_time: Cell<std::time::Duration>,
+    /// Original literal text, indexed by source location, for macro
+    /// stringification.
+    ///
+    /// Preserves formatting such as `1e3` and `1.0`.
+    written_texts: RefCell<std::collections::BTreeMap<Location, Box<str>>>,
+    /// See [`Context::spacing`].
+    spacings: RefCell<std::collections::BTreeMap<Location, crate::lexer::Spacing>>,
 }
 
 impl FileList {
@@ -328,6 +335,31 @@ impl Context {
 
     // ------------------------------------------------------------------------
     // Errors
+
+    /// Records the whitespace before the token at `at`.
+    pub(crate) fn note_spacing(&self, at: Location, spacing: crate::lexer::Spacing) {
+        self.spacings.borrow_mut().insert(at, spacing);
+    }
+
+    /// Returns the recorded whitespace before the token at `at`, for macro
+    /// stringification.
+    ///
+    /// Whitespace is recorded only when it contains a tab or a line
+    /// continuation. Plain spaces on a single line are derived from column
+    /// numbers instead.
+    pub(crate) fn spacing(&self, at: Location) -> Option<crate::lexer::Spacing> {
+        self.spacings.borrow().get(&at).cloned()
+    }
+
+    /// Records a literal's original source text for macro stringification.
+    pub fn note_written_text(&self, at: Location, text: &str) {
+        self.written_texts.borrow_mut().insert(at, text.into());
+    }
+
+    /// Returns a literal's recorded source text, if available.
+    pub fn written_text(&self, at: Location) -> Option<Box<str>> {
+        self.written_texts.borrow().get(&at).cloned()
+    }
 
     /// Push an error or other diagnostic to the context.
     pub fn register_error(&self, error: DMError) {
