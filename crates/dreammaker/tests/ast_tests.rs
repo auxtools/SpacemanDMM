@@ -394,6 +394,22 @@ fn for_key_value_with_as() {
 }
 
 #[test]
+fn parameters_record_a_leading_slash() {
+    with_code(
+        "
+/proc/p(/obj/a, obj/b, var/obj/c, d)
+    return
+",
+        |context, tree| {
+            context.assert_success();
+            let proc = &tree.root().get().procs["p"].value[0];
+            let absolute: Vec<bool> = proc.parameters.iter().map(|p| p.absolute).collect();
+            assert_eq!(absolute, [true, false, false, false]);
+        },
+    );
+}
+
+#[test]
 fn switch_without_cases() {
     with_code(
         "
