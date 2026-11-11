@@ -394,6 +394,101 @@ fn for_key_value_with_as() {
 }
 
 #[test]
+fn for_with_an_empty_first_part() {
+    // An empty initial clause before a semicolon is discarded.
+    with_code(
+        "
+/proc/test(a, b)
+    for (; a < 5; a++)
+        b++
+    for (, a < 5, a++)
+        b++
+    for (;;)
+        break
+    for (; a < 5; a++, b++)
+        b++
+    ",
+        |context, tree| {
+            // The discarded clause is reported.
+            let warnings: Vec<_> = context
+                .errors()
+                .iter()
+                .map(|e| (e.location().line, e.severity(), e.errortype()))
+                .collect();
+            assert_eq!(
+                warnings,
+                [
+                    (2, Severity::Warning, Some("for_empty_init")),
+                    (8, Severity::Warning, Some("for_empty_init")),
+                ]
+            );
+
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            let parts = |n: usize| match &code[n].elem {
+                Statement::ForLoop {
+                    init, test, inc, ..
+                } => (init.is_some(), test.is_some(), inc.is_some()),
+                Statement::ForInfinite { .. } => (false, false, false),
+                other => panic!("expected ForLoop, got {other:?}"),
+            };
+            // Parsed as `for (a < 5; a++)`, using the comparison as the initializer
+            // and `a++` as the condition.
+            assert_eq!(parts(0), (true, true, false));
+            // Comma separators preserve the empty initializer.
+            assert_eq!(parts(1), (false, true, true));
+            assert_eq!(parts(2), (false, false, false));
+            // Parsed as `for (a < 5; a++; b++)`.
+            assert_eq!(parts(3), (true, true, true));
+        },
+    );
+}
+
+#[test]
+fn for_forms_dreammaker_reads_differently_are_errors() {
+    // Each is an error, and the rest of the proc is still parsed.
+    with_code(
+        "
+/proc/test(a, b)
+    for (; a < 5; )
+        b++
+    for (a = 5; )
+        b++
+    for (;; a++)
+        b++
+    for (; a; var/c = 1)
+        b++
+    for (a = 5; ; )
+        break
+    for (a = 5; ; a++)
+        break
+    return 7
+    ",
+        |context, tree| {
+            let errors: Vec<_> = context
+                .errors()
+                .iter()
+                .map(|e| (e.location().line, e.description().to_owned()))
+                .collect();
+            let starts = |line: u32, start: &str| {
+                errors
+                    .iter()
+                    .any(|(l, d)| *l == line && d.starts_with(start))
+            };
+            assert_eq!(errors.len(), 4, "{errors:?}");
+            assert!(starts(2, "ambiguous `for (; x; )`"), "{errors:?}");
+            assert!(starts(4, "ambiguous `for (x; )`"), "{errors:?}");
+            assert!(starts(6, "ambiguous `for (;; x)`"), "{errors:?}");
+            assert!(starts(8, "invalid `for (; a; b)`"), "{errors:?}");
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            assert_eq!(code.len(), 7);
+            assert!(matches!(code[6].elem, Statement::Return(Some(_))));
+        },
+    );
+}
+
+#[test]
 fn parameters_record_a_leading_slash() {
     with_code(
         "

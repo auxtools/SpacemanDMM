@@ -1631,14 +1631,71 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             if let Some(()) = self.semicolon()? {
                 // DreamMaker accepts both `for(init; test; inc)` and
                 // `for(init; test, inc)`.
-                let test = self.expression()?;
-                let inc = match self.semicolon()? {
+                let first_empty = init.is_none();
+                let mut init = init;
+                let mut test = self.expression()?;
+                let mut second_separator = true;
+                let mut inc = match self.semicolon()? {
                     Some(()) => self.simple_statement(false, vars)?,
                     None => match self.comma()? {
                         Some(()) => self.simple_statement(false, vars)?,
-                        None => None,
+                        None => {
+                            second_separator = false;
+                            None
+                        },
                     },
                 };
+                // DreamMaker treats `for (a; )` as `for (a)`. Two semicolons are
+                // required for an unconditional loop. Keep the loop as written after
+                // reporting the error so the rest of the proc is still parsed.
+                if !first_empty && test.is_none() && !second_separator {
+                    self.error("ambiguous `for (x; )`: DreamMaker treats it as `for (x)` (use `for (x; ; )` for an unconditional loop)")
+                        .register(self.context);
+                }
+                // DreamMaker drops an empty initial clause before a semicolon:
+                // `for (; a; b)` becomes `for (a; b)`, initializing with `a` and
+                // testing `b`. With commas, `for (, a, b)` keeps the empty clause.
+                if first_empty {
+                    match (test.take(), inc.take()) {
+                        (Some(first), Some(Statement::Expr(second))) => {
+                            self.error("`for (; a; b)` runs `a` once and loops while `b` is true: DreamMaker drops the empty first clause")
+                                .with_severity(Severity::Warning)
+                                .with_errortype("for_empty_init")
+                                .register(self.context);
+                            init = Some(Statement::Expr(first));
+                            test = Some(second);
+                            inc = match self.comma()? {
+                                Some(()) => self.simple_statement(false, vars)?,
+                                None => match self.semicolon()? {
+                                    Some(()) => self.simple_statement(false, vars)?,
+                                    None => None,
+                                },
+                            };
+                        },
+                        (first, second) => {
+                            // DreamMaker drops the empty first clause, so `for (; a; )` and
+                            // `for (;; a)` become `for (a)`: world iteration for a var, or no
+                            // code (not even the body) for other expressions.
+                            let message = match (&first, &second) {
+                                (None, None) => None,
+                                (Some(_), None) => Some(
+                                    "ambiguous `for (; x; )`: DreamMaker treats it as `for (x)` (use `while (x)` for a conditional loop)",
+                                ),
+                                (None, Some(_)) => Some(
+                                    "ambiguous `for (;; x)`: DreamMaker treats it as `for (x)` (move `x` to the end of the loop body)",
+                                ),
+                                (Some(_), Some(_)) => Some(
+                                    "invalid `for (; a; b)`: DreamMaker treats `b` as the condition",
+                                ),
+                            };
+                            if let Some(message) = message {
+                                self.error(message).register(self.context);
+                            }
+                            test = first;
+                            inc = second;
+                        },
+                    }
+                }
                 require!(self.exact(Token![')']));
                 spanned(Statement::ForLoop {
                     init: init.map(Box::new),
