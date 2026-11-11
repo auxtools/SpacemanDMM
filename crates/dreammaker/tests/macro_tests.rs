@@ -146,6 +146,19 @@ fn pragma_consumes_its_whole_line() {
     );
 }
 
+#[test]
+fn file_macro_without_an_environment_directory() {
+    // An environment path with no parent directory must not panic.
+    let ctx = dm::Context::default();
+    let pp = Preprocessor::from_buffer(&ctx, "".into(), "__FILE__\n");
+    let tokens: Vec<_> = pp.map(|t| t.token).collect();
+    assert!(
+        tokens
+            .iter()
+            .any(|t| matches!(t, dm::lexer::Token::String(..)))
+    );
+}
+
 /// Preprocesses and stringifies each expression using the test defines
 /// checked against DreamMaker.
 fn stringified(expressions: &[&str]) -> Vec<String> {
@@ -220,4 +233,24 @@ fn stringification_matches_dreammaker() {
     ];
     let (expressions, expected): (Vec<&str>, Vec<&str>) = cases.into_iter().unzip();
     assert_eq!(stringified(&expressions), expected);
+}
+
+#[test]
+fn file_macro_is_relative_to_the_environment() {
+    // Checked with DreamMaker 515.1637 and 516.1689 using an absolute
+    // environment path.
+    let ctx = dm::Context::default();
+    let mut pp = Preprocessor::from_buffer(&ctx, "/project/world.dme".into(), "X = __FILE__\n");
+    pp.push_file(
+        "/project/code/a.dm".into(),
+        std::io::Cursor::new("X = __FILE__\n"),
+    )
+    .unwrap();
+    let files: Vec<String> = pp
+        .filter_map(|t| match t.token {
+            dm::lexer::Token::String(text, _) => Some(text.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(files, ["code/a.dm", "world.dme"]);
 }

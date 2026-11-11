@@ -1196,7 +1196,16 @@ impl<'ctx> Preprocessor<'ctx> {
 
                 // substitute special macros
                 if *ident == ident!("__FILE__") {
-                    let path = self.include_stack.top_file_path().to_str().unwrap();
+                    // Resolve relative to the project directory even when the `.dme` path
+                    // is absolute.
+                    let path = self.include_stack.top_file_path();
+                    let path = self
+                        .env_file
+                        .parent()
+                        .and_then(|dir| path.strip_prefix(dir).ok())
+                        .unwrap_or(path)
+                        .to_str()
+                        .unwrap();
                     let dm_path: String = cfg_select! {
                         windows => path.replace("\\", "/"),
                         _ => path.to_string()
