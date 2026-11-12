@@ -1114,6 +1114,18 @@ impl ObjectTreeBuilder {
         }
     }
 
+    /// Returns the declaration of `name` on `ty` only, not on parent types.
+    pub(crate) fn get_var_declaration(
+        &self,
+        ty: TypeIndex,
+        name: &Ident,
+    ) -> Option<&VarDeclaration> {
+        self.inner[ty]
+            .vars
+            .get(name)
+            .and_then(|var| var.declaration.as_ref())
+    }
+
     pub(crate) fn declare_var(
         &mut self,
         ty: TypeIndex,

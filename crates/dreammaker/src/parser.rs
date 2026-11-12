@@ -409,6 +409,18 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         self.procs = true;
     }
 
+    /// Reports duplicate var declarations on the same type.
+    fn duplicate_var(&mut self, ty: TypeIndex, name: &Ident, location: Location) {
+        if let Some(previous) = self.tree.get_var_declaration(ty, name) {
+            if previous.location.is_builtins() {
+                return;
+            }
+            DMError::new(location, format!("duplicate definition of var/{name}"))
+                .with_note(previous.location, "previous definition")
+                .register(self.context);
+        }
+    }
+
     pub fn annotate_to(&mut self, annotations: &'an mut AnnotationTree) {
         self.annotations = Some(annotations);
         self.procs = true;
@@ -1056,6 +1068,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 if let Some(mut var_type) = var_type {
                     var_type.suffix(&var_suffix);
                     var_type.input_type = input_type;
+                    self.duplicate_var(current, last_part, entry_start);
                     self.tree.declare_var(
                         current,
                         last_part,
@@ -1121,6 +1134,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                         });
                         // Use the declaration's start, because parsing may have advanced into
                         // the next file.
+                        self.duplicate_var(current, last_part, entry_start);
                         self.tree.declare_var(
                             current,
                             last_part,
