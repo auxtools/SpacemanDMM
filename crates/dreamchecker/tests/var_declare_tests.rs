@@ -12,7 +12,7 @@ fn var_redec() {
     .trim();
     #[rustfmt::skip]
     check_errors_match(code, &[
-        (5, 12, "/mob/subtype redeclares var \"foo\""),
+        (5, 5, "/mob/subtype redeclares var \"foo\""),
     ]);
 }
 

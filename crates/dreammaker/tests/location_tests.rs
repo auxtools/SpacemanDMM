@@ -87,3 +87,22 @@ fn reconstruct(tokens: &[LocatedToken], iffy: bool) -> String {
     }
     reconstructed.join("")
 }
+
+#[test]
+fn a_var_without_a_value_is_declared_where_it_is_written() {
+    // The parser reads the next token before recording a valueless var or
+    // bare type declaration.
+    let context = dm::Context::default();
+    let code = "/datum/a\n\tvar/x\n/datum/b";
+    let pp = dm::Preprocessor::from_buffer(&context, "test.dm".into(), code);
+    let mut parser = dm::Parser::new(&context, pp);
+    parser.enable_procs();
+    let tree = parser.parse_object_tree();
+    let place = |location: dm::Location| (location.line, location.column);
+    let a = tree.find("/datum/a").unwrap();
+    let x = a.get().vars["x"].declaration.as_ref().unwrap().location;
+    assert_eq!(place(x), (2, 2));
+    // A type declared on the last line is affected the same way.
+    let b = tree.find("/datum/b").unwrap();
+    assert_eq!(place(b.get().location), (3, 1));
+}
