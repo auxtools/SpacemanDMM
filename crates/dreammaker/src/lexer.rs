@@ -539,6 +539,10 @@ pub struct LocatedToken {
     pub start: Location,
     pub end: Location,
     pub token: Token,
+    /// Location of the next source token for synthetic indentation tokens.
+    ///
+    /// `None` for tokens read directly from the source.
+    pub next_source: Option<Location>,
 }
 
 impl LocatedToken {
@@ -548,6 +552,7 @@ impl LocatedToken {
             start,
             end: start,
             token,
+            next_source: None,
         }
     }
 }
@@ -1428,6 +1433,7 @@ impl<'ctx> Lexer<'ctx> {
         LocatedToken {
             start,
             token,
+            next_source: None,
             end: {
                 let mut loc = self.location();
                 if is_newline {

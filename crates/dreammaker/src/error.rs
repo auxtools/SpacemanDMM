@@ -61,6 +61,8 @@ pub struct Context {
     clamp_integer_literals: Cell<bool>,
     /// See [`Context::set_expansions_at_closing_line`].
     expansions_at_closing_line: Cell<bool>,
+    /// See [`Context::first_macro_start`].
+    macro_starts: RefCell<std::collections::BTreeSet<Location>>,
 }
 
 impl FileList {
@@ -426,6 +428,21 @@ impl Context {
     /// Returns a literal's recorded source text, if available.
     pub fn written_text(&self, at: Location) -> Option<Box<str>> {
         self.written_texts.borrow().get(&at).cloned()
+    }
+
+    /// Records a source macro invocation that has no expansion token at its
+    /// location.
+    pub(crate) fn note_macro_start(&self, at: Location) {
+        self.macro_starts.borrow_mut().insert(at);
+    }
+
+    /// Returns the first source macro invocation in `range` that has no
+    /// expansion token at its location.
+    ///
+    /// This covers macros that expand to nothing, as well as multiline macro
+    /// calls when [`Context::expansions_at_closing_line`] is enabled.
+    pub fn first_macro_start(&self, range: std::ops::Range<Location>) -> Option<Location> {
+        self.macro_starts.borrow().range(range).next().copied()
     }
 
     /// Push an error or other diagnostic to the context.

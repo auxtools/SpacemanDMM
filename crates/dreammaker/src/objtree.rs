@@ -102,6 +102,12 @@ pub struct ProcValue {
     pub code: Option<Block>,
     #[get_size(size_fn = heap_size_of_location_range)]
     pub body_range: Option<Range<Location>>,
+    /// First debug line before the body.
+    ///
+    /// This is the first non-empty line after the header, including macros
+    /// that expand to nothing. For an empty body, it is the next non-empty
+    /// line after the proc.
+    pub first_line: Option<u32>,
 }
 
 #[derive(Debug, Default, GetSize)]
@@ -1232,6 +1238,7 @@ impl ObjectTreeBuilder {
             docs: Default::default(),
             code,
             body_range,
+            first_line: None,
         };
 
         // DM really does reorder the declaration to appear before the override,
