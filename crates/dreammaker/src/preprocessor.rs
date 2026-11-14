@@ -543,6 +543,13 @@ impl<'ctx> Preprocessor<'ctx> {
         }
     }
 
+    /// Included `.dmf` files in order.
+    ///
+    /// The last file is the world's skin.
+    pub fn skins(&self) -> &[PathBuf] {
+        &self.skins
+    }
+
     /// Access the ifdef history.
     pub fn ifdef_history(&self) -> &IntervalTree<Location, bool> {
         &self.ifdef_history
