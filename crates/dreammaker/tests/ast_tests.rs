@@ -541,6 +541,43 @@ fn proc_first_line() {
 }
 
 #[test]
+fn proc_lines_read_on() {
+    // Debug locations include source lookahead, multiline constructs, and
+    // operators.
+    with_code(
+        "
+#define EMPTY
+/proc/p(x)
+\tvar/s = \"[x]\"
+\tEMPTY
+\tif(f(1,
+\t\t2))
+\t\tf(b = 2,
+\t\t\tc = 3)
+#if 0
+\t\tf(9)
+#endif
+\t/// doc
+\tx = x + \\
+\t\t1
+\tx = {\"a
+[x]
+b\"}
+",
+        |_, tree| {
+            let v = &tree.root().get().procs["p"].value[0];
+            let lines = |table: &[(Location, u32)]| {
+                table.iter().map(|(l, n)| (l.line, *n)).collect::<Vec<_>>()
+            };
+            assert_eq!(lines(&v.next_lines), [(3, 4), (5, 9), (7, 9), (13, 15)]);
+            // Condition parentheses and initializer calls retain their end locations.
+            assert_eq!(lines(&v.end_lines), [(5, 6), (5, 6), (7, 8), (15, 17)]);
+            assert_eq!(lines(&v.operator_lines), [(14, 13)]);
+        },
+    );
+}
+
+#[test]
 fn proc_first_line_without_the_preprocessor() {
     // Tokens directly from the lexer carry real end locations, which must
     // not be mistaken for synthetic indentation tokens.
@@ -575,6 +612,56 @@ fn parameters_record_a_leading_slash() {
             assert_eq!(absolute, [true, false, false, false]);
         },
     );
+}
+
+#[test]
+fn proc_lines_do_not_depend_on_where_expansions_are_located() {
+    let code = "
+#define EMPTY
+#define CALL(a, b) world.log << list(a, b)
+/proc/p(x)
+\tCALL(1,
+\t\t2)
+\tx = x + CALL(3,
+\t\t4)
+\tif (CALL(5,
+\t\t6))
+\t\tEMPTY
+\tCALL(7,
+\t\t8)
+/proc/q()
+\tCALL(1,
+\t\t2)
+"
+    .trim();
+    let parse = |at_closing_line: bool| {
+        let context = Context::default();
+        context.set_expansions_at_closing_line(at_closing_line);
+        let pp = Preprocessor::from_buffer(&context, "test.dm".into(), code);
+        let mut parser = Parser::new(&context, pp);
+        parser.enable_procs();
+        let tree = parser.parse_object_tree();
+        context.assert_success();
+        ["p", "q"].map(|name| {
+            let v = &tree.root().get().procs[name].value[0];
+            let code = v.code.as_ref().unwrap();
+            let statements: Vec<u32> = code.iter().map(|s| s.location.line).collect();
+            let tables = (
+                v.first_line,
+                v.next_lines.iter().map(|(_, l)| *l).collect::<Vec<_>>(),
+                v.end_lines.iter().map(|(_, l)| *l).collect::<Vec<_>>(),
+                v.operator_lines.iter().map(|(_, l)| *l).collect::<Vec<_>>(),
+            );
+            (statements, tables)
+        })
+    };
+    let [(at_name, p_tables), (_, q_tables)] = parse(false);
+    let [(at_closing, p_closing), (_, q_closing)] = parse(true);
+    // Statements start at the macro's name, or at the closing parenthesis.
+    assert_eq!(at_name, [4, 6, 8, 11]);
+    assert_eq!(at_closing, [5, 6, 8, 12]);
+    assert_eq!(p_tables, p_closing);
+    assert_eq!(q_tables, q_closing);
 }
 
 #[test]
