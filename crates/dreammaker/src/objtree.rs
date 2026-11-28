@@ -71,6 +71,12 @@ pub struct VarValue {
     /// Evaluated value for non-static and non-tmp vars.
     pub constant: Option<Constant>,
     pub being_evaluated: bool,
+    /// Whether evaluating `expression` into `constant` was tried and failed.
+    ///
+    /// A non-const global (a var on the root type that is not `const`) is
+    /// not marked when its own evaluation fails, because each var that
+    /// reads it reports the error.
+    pub evaluation_failed: bool,
     pub docs: DocCollection,
 }
 
@@ -1145,6 +1151,7 @@ impl ObjectTreeBuilder {
                 docs,
                 constant: None,
                 being_evaluated: false,
+                evaluation_failed: false,
             },
             Some(VarDeclaration {
                 var_type,
@@ -1171,6 +1178,7 @@ impl ObjectTreeBuilder {
                 docs,
                 constant: None,
                 being_evaluated: false,
+                evaluation_failed: false,
             },
             None,
         )
@@ -1333,6 +1341,7 @@ impl ObjectTreeBuilder {
                     expression: None,
                     constant: None,
                     being_evaluated: false,
+                    evaluation_failed: false,
                     docs: Default::default(),
                 },
                 declaration: if is_declaration {

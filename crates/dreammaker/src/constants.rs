@@ -462,8 +462,10 @@ impl Expression {
             location,
             ty: TypeIndex::new(0),
             tree: None,
+            context: None,
             defines: None,
             current_file_path: None,
+            read_failed: false,
         }
         .expr(self, None)
     }
@@ -480,8 +482,10 @@ pub fn preprocessor_evaluate(
         location,
         ty: TypeIndex::new(0),
         tree: None,
+        context: None,
         defines: Some(defines),
         current_file_path: Some(current_file_path),
+        read_failed: false,
     }
     .expr(expr, None)
 }
@@ -497,9 +501,10 @@ pub(crate) fn evaluate_all(context: &Context, tree: &mut ObjectTree) {
             }) {
                 continue; // skip non-constant-evaluable vars
             }
-            match constant_ident_lookup(tree, ty, &key, false) {
+            match constant_ident_lookup(context, tree, ty, &key, false) {
                 Err(err) => context.register_error(err),
                 Ok(ConstLookup::Found(_)) => {},
+                Ok(ConstLookup::Failed) => {},
                 Ok(ConstLookup::Continue(_)) => {
                     context.register_error(DMError::new(
                         tree[ty].vars[&key].value.location,
@@ -514,9 +519,13 @@ pub(crate) fn evaluate_all(context: &Context, tree: &mut ObjectTree) {
 enum ConstLookup {
     Found(Constant),
     Continue(Option<TypeIndex>),
+    /// A var whose value could not be evaluated, with the error already
+    /// reported.
+    Failed,
 }
 
 fn constant_ident_lookup(
+    context: &Context,
     tree: &mut ObjectTree,
     ty: TypeIndex,
     ident: &str,
@@ -524,7 +533,7 @@ fn constant_ident_lookup(
 ) -> Result<ConstLookup, DMError> {
     // try to read the currently-set value if we can and
     // substitute that in, otherwise try to evaluate it.
-    let (location, type_hint, expr) = {
+    let (location, type_hint, expr, reported_here) = {
         let Some(decl) = tree[ty].get_var_declaration(ident, tree).cloned() else {
             return Ok(ConstLookup::Continue(None)); // definitely doesn't exist
         };
@@ -554,9 +563,23 @@ fn constant_ident_lookup(
                                 var.value.location,
                                 format!("non-const variable: {ident}"),
                             ));
+                        } else if var.value.evaluation_failed {
+                            return Ok(ConstLookup::Failed);
                         }
                         var.value.being_evaluated = true;
-                        (var.value.location, decl.var_type.type_path, expr)
+                        // `evaluate_all` skips non-const globals because they
+                        // may have runtime initializers. A global that fails on
+                        // its own is not marked failed, so each reader reports
+                        // the error. If it fails because a var it reads failed,
+                        // it is marked failed so its readers report no error.
+                        let reported_here =
+                            decl.var_type.flags.is_const() || ty != TypeIndex::new(0);
+                        (
+                            var.value.location,
+                            decl.var_type.type_path,
+                            expr,
+                            reported_here,
+                        )
                     },
                     None => {
                         let c = Constant::Null(Some(decl.var_type.type_path.clone()));
@@ -568,26 +591,42 @@ fn constant_ident_lookup(
         }
     };
     // evaluate full_value
-    let value = ConstantFolder {
+    let mut folder = ConstantFolder {
         location,
         ty,
         tree: Some(tree),
+        context: Some(context),
         defines: None,
         current_file_path: None,
-    }
-    .expr(
+        read_failed: false,
+    };
+    let result = folder.expr(
         &expr,
         if type_hint.is_empty() {
             None
         } else {
             Some(&type_hint)
         },
-    )?;
-    // and store it into 'value', then return it
+    );
+    let read_failed = folder.read_failed;
     let var = tree[ty].vars.get_mut(ident).unwrap();
-    var.value.constant = Some(value.clone());
     var.value.being_evaluated = false;
-    Ok(ConstLookup::Found(value))
+    match result {
+        Ok(value) => {
+            // store it into 'value', then return it
+            var.value.constant = Some(value.clone());
+            Ok(ConstLookup::Found(value))
+        },
+        Err(err) if !read_failed && !reported_here => Err(err),
+        Err(err) => {
+            var.value.evaluation_failed = true;
+            // A var reports no error if it fails because a var it reads failed.
+            if !read_failed {
+                context.register_error(err);
+            }
+            Ok(ConstLookup::Failed)
+        },
+    }
 }
 
 struct ConstantFolder<'a> {
@@ -595,10 +634,15 @@ struct ConstantFolder<'a> {
     ty: TypeIndex,
     /// If set, variables and typepaths are available.
     tree: Option<&'a mut ObjectTree>,
+    /// Context for reporting evaluation errors in vars read from the
+    /// object tree, set whenever `tree` is set.
+    context: Option<&'a Context>,
     /// If set, `defined()` is available.
     defines: Option<&'a DefineMap>,
     /// If set, `fexists()` is available.
     current_file_path: Option<&'a Path>,
+    /// Whether a var read by this expression could not be evaluated.
+    read_failed: bool,
 }
 
 impl<'a> HasLocation for ConstantFolder<'a> {
@@ -995,16 +1039,20 @@ impl<'a> ConstantFolder<'a> {
         let mut idx = Some(ty);
         while let Some(ty) = idx {
             let location = self.location;
-            let Some(tree) = &mut self.tree else {
+            let (Some(tree), Some(context)) = (&mut self.tree, self.context) else {
                 return Err(self.error(format!(
                     "cannot reference variable {ident:?} in this context"
                 )));
             };
-            match constant_ident_lookup(tree, ty, ident, must_be_const)
+            match constant_ident_lookup(context, tree, ty, ident, must_be_const)
                 .map_err(|e| e.with_location(location))?
             {
                 ConstLookup::Found(v) => return Ok(v),
                 ConstLookup::Continue(i) => idx = i,
+                ConstLookup::Failed => {
+                    self.read_failed = true;
+                    return Err(self.error(format!("cannot evaluate var: {ident}")));
+                },
             }
         }
         Err(self.error(format!("unknown variable: {ident}")))
