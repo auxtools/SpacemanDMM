@@ -97,6 +97,11 @@ fn heap_size_of_location_range(_range: &Option<Range<Location>>) -> usize {
 #[derive(Debug, Clone, GetSize)]
 pub struct ProcValue {
     pub location: Location,
+    /// Order in which this proc definition was registered in the object tree.
+    ///
+    /// Unlike `location`, this follows parse order across `#include`
+    /// directives and macro expansions.
+    pub parse_order: u32,
     pub parameters: Box<[Parameter]>,
     pub docs: DocCollection,
     pub code: Option<Block>,
@@ -891,6 +896,7 @@ impl std::ops::IndexMut<TypeIndex> for ObjectTree {
 pub struct ObjectTreeBuilder {
     inner: ObjectTree,
     symbols: SymbolIdSource,
+    procs_registered: u32,
 }
 
 impl Default for ObjectTreeBuilder {
@@ -918,6 +924,7 @@ impl Default for ObjectTreeBuilder {
         ObjectTreeBuilder {
             inner: tree,
             symbols,
+            procs_registered: 0,
         }
     }
 }
@@ -1220,6 +1227,8 @@ impl ObjectTreeBuilder {
         code: Option<Block>,
         body_range: Option<Range<Location>>,
     ) -> Result<(usize, &mut ProcValue), DMError> {
+        let parse_order = self.procs_registered;
+        self.procs_registered += 1;
         let node = &mut self.inner.types[parent.index()];
         let proc = node.procs.entry(name.clone()).or_insert_with(|| TypeProc {
             value: Vec::with_capacity(1),
@@ -1246,6 +1255,7 @@ impl ObjectTreeBuilder {
 
         let value = ProcValue {
             location,
+            parse_order,
             parameters: parameters.into(),
             docs: Default::default(),
             code,
@@ -1259,9 +1269,9 @@ impl ObjectTreeBuilder {
         // DM really does reorder the declaration to appear before the override,
         // but only when a `/proc` block appeared somewhere prior to the
         // override. http://www.byond.com/forum/post/2441385
-        // Correctly implementing the "existence of a /proc block" check would
-        // be too onerous, so let's assume the user wrote something that they
-        // expect DM to compile.
+        // The declaration always goes first here so `..()` finds it.
+        // Constant evaluation of `type::name()` determines DreamMaker's
+        // actual order in `constants::definition_order`.
         let len = proc.value.len();
         match declaration {
             Some(decl) if !proc.value.is_empty() => {
