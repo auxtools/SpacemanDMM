@@ -2,10 +2,13 @@
 
 use crate::Location;
 use crate::ast::Ident;
-use crate::constants::Constant;
+use crate::constants::{ConstFn, Constant};
 use crate::docs::{BuiltinDocs, DocCollection};
-use crate::objtree::ObjectTreeBuilder;
+use crate::objtree::{ObjectTree, ObjectTreeBuilder, TypeRef};
+use crate::preprocessor::Preprocessor;
 use crate::preprocessor::{Define, DefineMap};
+use crate::{Context, Parser};
+use std::sync::OnceLock;
 
 const DM_VERSION: i32 = 516;
 const DM_BUILD: i32 = 1666;
@@ -1327,4 +1330,62 @@ impl DocCollection {
         self.builtin_docs = BuiltinDocs::ReferenceHash(hash);
         self
     }
+}
+
+/// Returns BYOND's runtime default for the built-in var `name` on `ty`.
+///
+/// This is the value a type gets when neither it nor any type above it
+/// sets the var in code. It usually matches the built-in tree, which
+/// records what DreamMaker gives the var at compile time. Where the
+/// runtime value differs, such as for `/mob/var/see_in_dark`, this
+/// returns the runtime value instead. Returns `None` if no built-in type
+/// above `ty` gives the var a value.
+pub fn runtime_builtin_default(ty: TypeRef, name: &str) -> Option<Constant> {
+    // Read built-in values from an object tree with no user code, so a
+    // value set on a built-in type (such as `/obj/layer = 4`) does not hide
+    // the built-in value.
+    let builtins = builtin_tree();
+    let mut current = Some(ty);
+    let mut builtin = loop {
+        let ty = current?;
+        if let Some(found) = builtins.find(&ty.get().path) {
+            break Some(found);
+        }
+        current = ty.parent_type();
+    };
+    while let Some(ty) = builtin {
+        if let Some(value) = runtime_only_default(&ty.get().path, name) {
+            return Some(value);
+        }
+        if let Some(var) = ty.get().vars.get(name) {
+            return Some(var.value.constant.clone().unwrap_or(Constant::Null(None)));
+        }
+        builtin = ty.parent_type();
+    }
+    None
+}
+
+/// An object tree with only the built-in types, procs, and vars.
+fn builtin_tree() -> &'static ObjectTree {
+    static TREE: OnceLock<ObjectTree> = OnceLock::new();
+    TREE.get_or_init(|| {
+        let context = Context::default();
+        let preprocessor = Preprocessor::from_buffer(&context, "builtins.dm".into(), "");
+        Parser::new(&context, preprocessor).parse_object_tree()
+    })
+}
+
+/// Built-in var defaults whose runtime value differs from the value
+/// DreamMaker gives them at compile time, observed on five BYOND builds
+/// from 515.1637 to 516.1689.
+fn runtime_only_default(path: &str, name: &str) -> Option<Constant> {
+    Some(match (path, name) {
+        ("/atom" | "/image", "desc" | "suffix") => Constant::Null(None),
+        ("/atom" | "/image", "transform") => Constant::Call(ConstFn::Matrix, Box::new([])),
+        ("/image", "layer") => Constant::Float(-1.0),
+        ("/image", "maptext_width" | "maptext_height") => Constant::Float(32.0),
+        ("/image", "mouse_drop_pointer") => Constant::Float(1.0),
+        ("/mob", "see_in_dark") => Constant::Float(2.0),
+        _ => return None,
+    })
 }
