@@ -303,6 +303,7 @@ enum Include<'ctx> {
 impl<'ctx> Include<'ctx> {
     fn from_path(context: &'ctx Context, path: PathBuf) -> Result<Include<'ctx>, DMError> {
         let idx = context.register_file(&path);
+        context.forget_file_locations(idx);
         Ok(Include::File {
             //file: idx,
             lexer: Lexer::from_file(context, idx, &path)?,
@@ -316,6 +317,7 @@ impl<'ctx> Include<'ctx> {
         buffer: Cow<'ctx, [u8]>,
     ) -> Include<'ctx> {
         let idx = context.register_file(&path);
+        context.forget_file_locations(idx);
         Include::File {
             //file: idx,
             lexer: Lexer::new(context, idx, buffer),
@@ -603,6 +605,7 @@ impl<'ctx> Preprocessor<'ctx> {
         read: R,
     ) -> Result<FileId, DMError> {
         let idx = self.context.register_file(&path);
+        self.context.forget_file_locations(idx);
         self.include_stack.stack.push(Include::File {
             lexer: Lexer::from_read(self.context, idx, read)?,
             //file: idx,
@@ -780,6 +783,7 @@ impl<'ctx> Preprocessor<'ctx> {
             }
         } else {
             self.include_locations.insert(file_id, self.last_input_loc);
+            self.context.forget_file_locations(file_id);
             Ok(Include::File {
                 path,
                 //file: file_id,

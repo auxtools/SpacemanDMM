@@ -472,6 +472,44 @@ impl Context {
         self.directives.borrow().range(range).next().copied()
     }
 
+    /// Clears all location data recorded for a file before it is lexed again.
+    pub(crate) fn forget_file_locations(&self, file: FileId) {
+        let range = Location {
+            file,
+            line: 0,
+            column: 0,
+        }..=Location {
+            file,
+            line: u32::MAX,
+            column: u16::MAX,
+        };
+        fn forget<V>(
+            map: &mut std::collections::BTreeMap<Location, V>,
+            range: std::ops::RangeInclusive<Location>,
+        ) {
+            let keys: Vec<Location> = map.range(range).map(|(&k, _)| k).collect();
+            for key in keys {
+                map.remove(&key);
+            }
+        }
+        fn forget_set(
+            set: &mut std::collections::BTreeSet<Location>,
+            range: std::ops::RangeInclusive<Location>,
+        ) {
+            let keys: Vec<Location> = set.range(range).copied().collect();
+            for key in keys {
+                set.remove(&key);
+            }
+        }
+        forget(&mut self.written_texts.borrow_mut(), range.clone());
+        forget(&mut self.token_ends.borrow_mut(), range.clone());
+        forget(&mut self.macro_closes.borrow_mut(), range.clone());
+        forget(&mut self.spacings.borrow_mut(), range.clone());
+        forget(&mut self.token_breaks.borrow_mut(), range.clone());
+        forget_set(&mut self.macro_starts.borrow_mut(), range.clone());
+        forget_set(&mut self.directives.borrow_mut(), range);
+    }
+
     /// Push an error or other diagnostic to the context.
     pub fn register_error(&self, error: DMError) {
         let Some(error) = self.config.set_configured_severity(error) else {

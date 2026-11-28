@@ -87,3 +87,23 @@ fn reconstruct(tokens: &[LocatedToken], iffy: bool) -> String {
     }
     reconstructed.join("")
 }
+
+#[test]
+fn lexing_a_file_again_forgets_its_recorded_locations() {
+    // The language server preprocesses an edited file again in the same
+    // context.
+    let context = dm::Context::default();
+    let path = std::path::PathBuf::from("edited.dm");
+    let lex = |code: &'static str| {
+        let tokens: Vec<_> = dm::Preprocessor::from_buffer(&context, path.clone(), code).collect();
+        tokens
+    };
+    lex("#define X\n/var/a = 1e3\n");
+    let file = context.files().get_id(&path).unwrap();
+    let at = |line, column| dm::Location { file, line, column };
+    assert_eq!(context.first_directive(at(1, 1)..at(9, 1)), Some(at(1, 1)));
+    assert_eq!(context.written_text(at(2, 10)).as_deref(), Some("1e3"));
+    lex("/var/a = 1\n");
+    assert_eq!(context.first_directive(at(1, 1)..at(9, 1)), None);
+    assert_eq!(context.written_text(at(2, 10)), None);
+}
