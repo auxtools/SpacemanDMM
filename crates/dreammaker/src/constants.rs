@@ -12,9 +12,9 @@ use ordered_float::OrderedFloat;
 
 use crate::ast::*;
 use crate::heap_size_of_index_map;
-use crate::objtree::{ObjectTree, TypeIndex, TypeRef, Vars};
+use crate::objtree::{ObjectTree, TypeIndex, TypeProc, TypeRef, Vars};
 use crate::preprocessor::DefineMap;
-use crate::{Context, DMError, HasLocation, Location, Severity};
+use crate::{Context, DMError, FileId, HasLocation, Location, Severity};
 
 /// A DM constant, usually a literal or simple combination of other constants.
 ///
@@ -1059,21 +1059,52 @@ impl<'a> ConstantFolder<'a> {
     }
 
     fn proc_ref_lookup(&mut self, ty: TypeIndex, name: &str) -> Result<Constant, DMError> {
-        let tree = self.tree.as_mut().unwrap();
-        let proc_type = TypeRef::new(tree, ty);
-        let Some(proc_ref) = proc_type.get_proc(name) else {
+        let tree: &ObjectTree = self.tree.as_deref().unwrap();
+        let Some(proc_ref) = TypeRef::new(tree, ty).get_proc(name) else {
             return Err(self.error(format!("unknown proc: {name}")));
         };
-        // Gonna build the proc's path
-        let mut path_elements: Vec<Ident> = proc_type
+        // `type::name()` refers to the nearest type that defines the proc,
+        // not necessarily the type it names.
+        let defined_on = proc_ref.ty();
+        let type_proc = &defined_on.get().procs[name];
+        let declaration = type_proc.declaration.as_ref();
+
+        // Index 0 is the declaration when this type declares the proc in
+        // user code. After a duplicate-declaration error (already reported),
+        // index 0 holds the redeclaration instead.
+        let mut order = definition_order(defined_on, type_proc);
+        if declaration.is_some_and(|d| d.kind == ProcDeclKind::Verb) {
+            // DreamMaker never resolves to a verb's declaration.
+            order.retain(|&idx| idx != 0);
+            if order.is_empty() {
+                return Err(self.error(format!(
+                    "bad proc reference: {name} is a verb with no override on {}",
+                    defined_on.get().pretty_path()
+                )));
+            }
+        }
+        if order.is_empty() {
+            // DreamMaker rejects a reference to a proc with only built-in
+            // definitions.
+            return Err(self.error(format!(
+                "bad proc reference: {name} is a built-in proc with no override on {}",
+                defined_on.get().pretty_path()
+            )));
+        }
+
+        let mut path_elements: Vec<Ident> = defined_on
             .get()
             .path
             .split('/')
             .filter(|elem| !elem.is_empty())
             .map(Ident::from_nonstatic)
             .collect();
-        // Only tricky bit is adding on the type if required
-        if let Some(declaration) = proc_ref.get_declaration() {
+        // The path names the declaration (`/type/proc/name`) only when the
+        // declaration is the last definition. Otherwise it names an override
+        // (`/type/name`).
+        if order.last() == Some(&0)
+            && let Some(declaration) = declaration
+        {
             path_elements.push(declaration.kind.into());
         }
         path_elements.push(proc_ref.name().to_owned().into());
@@ -1291,4 +1322,68 @@ impl<'a> ConstantFolder<'a> {
             ))
         }
     }
+}
+
+/// Types whose `proc` blocks DreamMaker's `stddef.dm` declares before all
+/// user code.
+///
+/// A `proc` declaration on one of these types is placed before every
+/// other definition of that proc on the type.
+const STDDEF_PROC_BLOCKS: &[&str] = &[
+    "/sound",
+    "/icon",
+    "/matrix",
+    "/database",
+    "/database/query",
+    "/regex",
+    "/generator",
+];
+
+/// Returns the indices of a type's definitions of a proc, excluding
+/// built-in definitions, in the order DreamMaker places them.
+///
+/// An override keeps its place in parse order. A declaration takes the
+/// place of the type's first declaration of the same kind (`proc` or
+/// `verb`), so it can follow an earlier override.
+///
+/// Parse order follows `#include` directives and macro expansions. Source
+/// locations do not always follow parse order.
+fn definition_order(ty: TypeRef, type_proc: &TypeProc) -> Vec<usize> {
+    let is_builtin = |idx: usize| type_proc.value[idx].location.file == FileId::BUILTINS;
+    // A declaration is the first value because `register_proc` moves it
+    // in front of any earlier overrides. After a duplicate-declaration
+    // error (already reported), `register_proc` puts the redeclaration
+    // first too, so index 0 holds the redeclaration.
+    let declared = type_proc.declaration.is_some();
+    let mut order: Vec<usize> = (0..type_proc.value.len())
+        .filter(|&idx| !(declared && idx == 0) && !is_builtin(idx))
+        .collect();
+    let Some(declaration) = type_proc.declaration.as_ref().filter(|_| !is_builtin(0)) else {
+        return order;
+    };
+    let position = if declaration.kind == ProcDeclKind::Proc
+        && STDDEF_PROC_BLOCKS.contains(&ty.get().path.as_str())
+    {
+        0
+    } else {
+        let place = ty
+            .get()
+            .procs
+            .values()
+            .filter(|other| {
+                other.declaration.as_ref().is_some_and(|d| {
+                    d.kind == declaration.kind && d.location.file != FileId::BUILTINS
+                })
+            })
+            .filter_map(|other| other.value.first())
+            .map(|value| value.parse_order)
+            .min()
+            .unwrap_or(type_proc.value[0].parse_order);
+        order
+            .iter()
+            .filter(|&&idx| type_proc.value[idx].parse_order < place)
+            .count()
+    };
+    order.insert(position, 0);
+    order
 }

@@ -1,9 +1,9 @@
 extern crate dreammaker as dm;
 
-use dm::FileId;
 use dm::Token;
 use dm::lexer::Token::*;
 use dm::lexer::*;
+use dm::{Context, FileId, Severity};
 
 fn lex(f: &str) -> Vec<Token> {
     let context = Default::default();
@@ -34,6 +34,10 @@ fn number_literals() {
     assert_eq!(lex("0xABCDE"), vec![Int(703710), Token!['\n']]);
     assert_eq!(lex("1e4"), vec![Float(10000.0), Token!['\n']]);
 
+    // Hexadecimal values above `i32::MAX` become floats.
+    assert_eq!(lex("0x7FFFFFFF"), vec![Int(2147483647), Token!['\n']]);
+    assert_eq!(float("0x80000000"), 2147483648.0);
+
     let f = float("1.#INF");
     assert!(f.is_infinite() && f > 0.);
     let f = float("1.#IND");
@@ -42,6 +46,32 @@ fn number_literals() {
     assert!(f.is_infinite() && f > 0.);
     let f = float("1#IND");
     assert!(f.is_nan());
+}
+
+#[test]
+fn integer_literals_before_515_1644() {
+    let lex_one = |text: &str, clamp: bool| {
+        let context = dm::Context::default();
+        context.set_clamp_integer_literals(clamp);
+        let tokens: Vec<Token> = Lexer::new(&context, FileId::UNKNOWN, text.as_bytes())
+            .map(|t| t.token)
+            .collect();
+        context.assert_success();
+        tokens[0].clone()
+    };
+    for text in [
+        "3000000000",
+        "0xFFFFFFFF",
+        "0x123456789",
+        "037777777777",
+        "99999999999999999999",
+    ] {
+        assert_eq!(lex_one(text, true), Float(2147483647.0), "{text}");
+    }
+    assert_eq!(lex_one("3000000000", false), Float(3000000000.0));
+    assert_eq!(lex_one("2147483647", true), Int(2147483647));
+    assert_eq!(lex_one("3e9", true), Float(3e9));
+    assert_eq!(lex_one("3000000000.0", true), Float(3e9));
 }
 
 #[test]
@@ -142,4 +172,45 @@ fn heredoc_with_quotes() {
             Token!['\n']
         ]
     );
+}
+
+fn lex_with_errors(f: &str) -> (Vec<Token>, Vec<(Severity, std::string::String)>) {
+    let context = Context::default();
+    let tokens = Lexer::new(&context, FileId::UNKNOWN, f.as_bytes())
+        .map(|t| t.token)
+        .collect();
+    let errors = context
+        .errors()
+        .iter()
+        .map(|e| (e.severity(), e.description().to_owned()))
+        .collect();
+    (tokens, errors)
+}
+
+#[test]
+fn hexadecimal_floats_warn_about_precision_loss() {
+    let (tokens, errors) = lex_with_errors("0xFFFFFFFF");
+    assert_eq!(tokens, vec![Float(4294967296.0), Token!['\n']]);
+    assert_eq!(
+        errors,
+        [(
+            Severity::Warning,
+            "precision loss of integer constant: \"0xFFFFFFFF\" to 4294967300".to_owned()
+        )]
+    );
+    let (tokens, errors) = lex_with_errors("0xDEADBEEF");
+    assert_eq!(tokens, vec![Float(3735928576.0), Token!['\n']]);
+    assert_eq!(errors.len(), 1);
+}
+
+#[test]
+fn overlong_integer_literals_are_rejected() {
+    for literal in ["0x100000000", "0x0FFFFFFFF", "040000000000"] {
+        let (tokens, errors) = lex_with_errors(literal);
+        assert_eq!(tokens, vec![Int(0), Token!['\n']], "{literal}");
+        assert!(
+            errors.len() == 1 && errors[0].0 == Severity::Error,
+            "{literal}: {errors:?}"
+        );
+    }
 }

@@ -394,6 +394,277 @@ fn for_key_value_with_as() {
 }
 
 #[test]
+fn for_with_an_empty_first_part() {
+    // An empty initial clause before a semicolon is discarded.
+    with_code(
+        "
+/proc/test(a, b)
+    for (; a < 5; a++)
+        b++
+    for (, a < 5, a++)
+        b++
+    for (;;)
+        break
+    for (; a < 5; a++, b++)
+        b++
+    ",
+        |context, tree| {
+            // The discarded clause is reported.
+            let warnings: Vec<_> = context
+                .errors()
+                .iter()
+                .map(|e| (e.location().line, e.severity(), e.errortype()))
+                .collect();
+            assert_eq!(
+                warnings,
+                [
+                    (2, Severity::Warning, Some("for_empty_init")),
+                    (8, Severity::Warning, Some("for_empty_init")),
+                ]
+            );
+
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            let parts = |n: usize| match &code[n].elem {
+                Statement::ForLoop {
+                    init, test, inc, ..
+                } => (init.is_some(), test.is_some(), inc.is_some()),
+                Statement::ForInfinite { .. } => (false, false, false),
+                other => panic!("expected ForLoop, got {other:?}"),
+            };
+            // Parsed as `for (a < 5; a++)`, using the comparison as the initializer
+            // and `a++` as the condition.
+            assert_eq!(parts(0), (true, true, false));
+            // Comma separators preserve the empty initializer.
+            assert_eq!(parts(1), (false, true, true));
+            assert_eq!(parts(2), (false, false, false));
+            // Parsed as `for (a < 5; a++; b++)`.
+            assert_eq!(parts(3), (true, true, true));
+        },
+    );
+}
+
+#[test]
+fn for_forms_dreammaker_reads_differently_are_errors() {
+    // Each is an error, and the rest of the proc is still parsed.
+    with_code(
+        "
+/proc/test(a, b)
+    for (; a < 5; )
+        b++
+    for (a = 5; )
+        b++
+    for (;; a++)
+        b++
+    for (; a; var/c = 1)
+        b++
+    for (a = 5; ; )
+        break
+    for (a = 5; ; a++)
+        break
+    return 7
+    ",
+        |context, tree| {
+            let errors: Vec<_> = context
+                .errors()
+                .iter()
+                .map(|e| (e.location().line, e.description().to_owned()))
+                .collect();
+            let starts = |line: u32, start: &str| {
+                errors
+                    .iter()
+                    .any(|(l, d)| *l == line && d.starts_with(start))
+            };
+            assert_eq!(errors.len(), 4, "{errors:?}");
+            assert!(starts(2, "ambiguous `for (; x; )`"), "{errors:?}");
+            assert!(starts(4, "ambiguous `for (x; )`"), "{errors:?}");
+            assert!(starts(6, "ambiguous `for (;; x)`"), "{errors:?}");
+            assert!(starts(8, "invalid `for (; a; b)`"), "{errors:?}");
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            assert_eq!(code.len(), 7);
+            assert!(matches!(code[6].elem, Statement::Return(Some(_))));
+        },
+    );
+}
+
+#[test]
+fn proc_first_line() {
+    // The body's first debug line includes empty macro expansions.
+    with_code(
+        "
+#define EMPTY
+#define CALL(a, b) world.log << list(a, b)
+/proc/macro()
+\tEMPTY
+\treturn 1
+/proc/semicolon()
+\t;
+\treturn 1
+/proc/doc()
+\t/// doc
+\treturn 1
+/proc/call_macro()
+\tCALL(1,
+\t\t2)
+/proc/braces() {
+\treturn 1
+}
+/proc/one_line() return 1
+/proc/empty()
+\t// comment
+
+/datum/a
+\tproc/last()
+
+/datum/b
+",
+        |_, tree| {
+            let first_line = |ty: &str, name: &str| {
+                let ty = if ty.is_empty() {
+                    tree.root()
+                } else {
+                    tree.find(ty).unwrap()
+                };
+                ty.get().procs[name].value[0].first_line
+            };
+            assert_eq!(first_line("", "macro"), Some(4));
+            assert_eq!(first_line("", "semicolon"), Some(7));
+            assert_eq!(first_line("", "doc"), Some(11));
+            assert_eq!(first_line("", "call_macro"), Some(13));
+            assert_eq!(first_line("", "braces"), Some(15));
+            assert_eq!(first_line("", "one_line"), Some(18));
+            assert_eq!(first_line("", "empty"), Some(22));
+            assert_eq!(first_line("/datum/a", "last"), Some(25));
+        },
+    );
+}
+
+#[test]
+fn proc_lines_read_on() {
+    // Debug locations include source lookahead, multiline constructs, and
+    // operators.
+    with_code(
+        "
+#define EMPTY
+/proc/p(x)
+\tvar/s = \"[x]\"
+\tEMPTY
+\tif(f(1,
+\t\t2))
+\t\tf(b = 2,
+\t\t\tc = 3)
+#if 0
+\t\tf(9)
+#endif
+\t/// doc
+\tx = x + \\
+\t\t1
+\tx = {\"a
+[x]
+b\"}
+",
+        |_, tree| {
+            let v = &tree.root().get().procs["p"].value[0];
+            let lines = |table: &[(Location, u32)]| {
+                table.iter().map(|(l, n)| (l.line, *n)).collect::<Vec<_>>()
+            };
+            assert_eq!(lines(&v.next_lines), [(3, 4), (5, 9), (7, 9), (13, 15)]);
+            // Condition parentheses and initializer calls retain their end locations.
+            assert_eq!(lines(&v.end_lines), [(5, 6), (5, 6), (7, 8), (15, 17)]);
+            assert_eq!(lines(&v.operator_lines), [(14, 13)]);
+        },
+    );
+}
+
+#[test]
+fn proc_first_line_without_the_preprocessor() {
+    // Tokens directly from the lexer carry real end locations, which must
+    // not be mistaken for synthetic indentation tokens.
+    let code = "/proc/semicolon()\n\t;\n\treturn 1\n/proc/braces() {\n\treturn 1\n}\n/proc/empty()\n\t// comment\n\n/proc/after()\n\treturn 2\n";
+    let context = Context::default();
+    let lexer = Lexer::new(
+        &context,
+        context.register_file(std::path::Path::new("test.dm")),
+        code.as_bytes(),
+    );
+    let indents = IndentProcessor::new(&context, lexer);
+    let mut parser = Parser::new(&context, indents);
+    parser.enable_procs();
+    let tree = parser.parse_object_tree();
+    let first_line = |name: &str| tree.root().get().procs[name].value[0].first_line;
+    assert_eq!(first_line("semicolon"), Some(2));
+    assert_eq!(first_line("braces"), Some(4));
+    assert_eq!(first_line("empty"), Some(10));
+}
+
+#[test]
+fn parameters_record_a_leading_slash() {
+    with_code(
+        "
+/proc/p(/obj/a, obj/b, var/obj/c, d)
+    return
+",
+        |context, tree| {
+            context.assert_success();
+            let proc = &tree.root().get().procs["p"].value[0];
+            let absolute: Vec<bool> = proc.parameters.iter().map(|p| p.absolute).collect();
+            assert_eq!(absolute, [true, false, false, false]);
+        },
+    );
+}
+
+#[test]
+fn proc_lines_do_not_depend_on_where_expansions_are_located() {
+    let code = "
+#define EMPTY
+#define CALL(a, b) world.log << list(a, b)
+/proc/p(x)
+\tCALL(1,
+\t\t2)
+\tx = x + CALL(3,
+\t\t4)
+\tif (CALL(5,
+\t\t6))
+\t\tEMPTY
+\tCALL(7,
+\t\t8)
+/proc/q()
+\tCALL(1,
+\t\t2)
+"
+    .trim();
+    let parse = |at_closing_line: bool| {
+        let context = Context::default();
+        context.set_expansions_at_closing_line(at_closing_line);
+        let pp = Preprocessor::from_buffer(&context, "test.dm".into(), code);
+        let mut parser = Parser::new(&context, pp);
+        parser.enable_procs();
+        let tree = parser.parse_object_tree();
+        context.assert_success();
+        ["p", "q"].map(|name| {
+            let v = &tree.root().get().procs[name].value[0];
+            let code = v.code.as_ref().unwrap();
+            let statements: Vec<u32> = code.iter().map(|s| s.location.line).collect();
+            let tables = (
+                v.first_line,
+                v.next_lines.iter().map(|(_, l)| *l).collect::<Vec<_>>(),
+                v.end_lines.iter().map(|(_, l)| *l).collect::<Vec<_>>(),
+                v.operator_lines.iter().map(|(_, l)| *l).collect::<Vec<_>>(),
+            );
+            (statements, tables)
+        })
+    };
+    let [(at_name, p_tables), (_, q_tables)] = parse(false);
+    let [(at_closing, p_closing), (_, q_closing)] = parse(true);
+    // Statements start at the macro's name, or at the closing parenthesis.
+    assert_eq!(at_name, [4, 6, 8, 11]);
+    assert_eq!(at_closing, [5, 6, 8, 12]);
+    assert_eq!(p_tables, p_closing);
+    assert_eq!(q_tables, q_closing);
+}
+
+#[test]
 fn switch_without_cases() {
     with_code(
         "

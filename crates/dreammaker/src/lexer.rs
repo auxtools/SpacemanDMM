@@ -539,6 +539,10 @@ pub struct LocatedToken {
     pub start: Location,
     pub end: Location,
     pub token: Token,
+    /// Location of the next source token for synthetic indentation tokens.
+    ///
+    /// `None` for tokens read directly from the source.
+    pub next_source: Option<Location>,
 }
 
 impl LocatedToken {
@@ -548,6 +552,7 @@ impl LocatedToken {
             start,
             end: start,
             token,
+            next_source: None,
         }
     }
 }
@@ -759,6 +764,22 @@ pub struct Lexer<'ctx> {
     close_allowed: bool,
     directive: Directive,
     interp_stack: Vec<Interpolation>,
+    /// Whitespace skipped since the last token.
+    gap: Spacing,
+    /// Number of line breaks inside the token being read.
+    breaks: u32,
+}
+
+/// Whitespace between two tokens that column numbers cannot describe.
+///
+/// Stores the spaces and tabs on the first line and the number of
+/// following line continuations.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Spacing {
+    /// Spaces and tabs before the first line continuation.
+    pub(crate) written: String,
+    /// Number of line continuations.
+    pub(crate) continuations: u32,
 }
 
 impl<'ctx> fmt::Debug for Lexer<'ctx> {
@@ -791,6 +812,8 @@ impl<'ctx> Lexer<'ctx> {
             final_newline: false,
             at_line_head: true,
             close_allowed: true,
+            gap: Spacing::default(),
+            breaks: 0,
             directive: Directive::None,
             interp_stack: Vec::new(),
         }
@@ -1039,13 +1062,33 @@ impl<'ctx> Lexer<'ctx> {
         }
     }
 
-    fn read_number(&mut self, first: u8) -> Token {
+    /// Reads a number token and its optional original source text.
+    fn read_number(&mut self, first: u8) -> (Token, Option<String>) {
+        let start = self.input.offset - 1;
         let (integer, radix, buf) = self.read_number_inner(first);
+        let end = self.input.offset - self.next.is_some() as usize;
+        let text = self
+            .input
+            .inner
+            .get(start..end)
+            .map(|t| from_utf8_or_latin1_borrowed(t).into_owned());
+        (self.number_token(integer, radix, buf), text)
+    }
+
+    fn number_token(&mut self, integer: bool, radix: u32, buf: Cow<'static, str>) -> Token {
         if integer {
             let original_error = match i32::from_str_radix(&buf, radix) {
                 Ok(val) => return Token::Int(val),
                 Err(e) => e,
             };
+            // Before BYOND 515.1644, DreamMaker clamps overflowing integer literals
+            // to `i32::MAX`.
+            if self.context.clamp_integer_literals()
+                && !buf.is_empty()
+                && buf.chars().all(|c| c.is_digit(radix))
+            {
+                return Token::Float(i32::MAX as f32);
+            }
             // Try to parse it as a float instead - this will catch numbers
             // that are formatted like integers but are out of the range of our
             // integer type.
@@ -1062,6 +1105,27 @@ impl<'ctx> Lexer<'ctx> {
                     .register(self.context);
                 }
                 return Token::Float(val);
+            }
+            // DreamMaker reads overflowing hexadecimal literals of up to eight
+            // digits as floats (`0x80000000` becomes `2147483648`). Longer
+            // hexadecimal literals and octal literals above `i32::MAX` are
+            // rejected here. DreamMaker converts them differently (`0x100000000`
+            // becomes `2**60`).
+            if radix == 16
+                && buf.len() <= 9
+                && let Ok(val) = u32::from_str_radix(&buf, radix)
+            {
+                let float = val as f32;
+                if float as u64 != val as u64 {
+                    self.error(format!(
+                        "precision loss of integer constant: \"0x{}\" to {float}",
+                        &buf[1..]
+                    ))
+                    .with_severity(Severity::Warning)
+                    .with_errortype("integer_precision_loss")
+                    .register(self.context);
+                }
+                return Token::Float(float);
             }
             self.context.register_error(self.error(format!(
                 "bad base-{radix} integer \"{buf}\": {original_error}"
@@ -1156,7 +1220,10 @@ impl<'ctx> Lexer<'ctx> {
             match ch {
                 b'\r' | b'\n' if backslash => {
                     backslash = false;
+                    // A line continuation inside a string is not preceding whitespace.
+                    let gap = std::mem::take(&mut self.gap);
                     let next = self.skip_ws(true);
+                    self.gap = gap;
                     self.put_back(next);
                 },
                 /*b'"' | b'\'' | b'\\' | b'[' | b']' if backslash => {
@@ -1180,7 +1247,12 @@ impl<'ctx> Lexer<'ctx> {
                     break;
                 },
                 b'\\' => backslash = true,
-                ch => buf.push(ch),
+                ch => {
+                    if ch == b'\n' {
+                        self.breaks += 1;
+                    }
+                    buf.push(ch)
+                },
             }
         }
 
@@ -1193,9 +1265,10 @@ impl<'ctx> Lexer<'ctx> {
         }
     }
 
-    fn read_raw_string_inner(&mut self, terminator: &[u8]) -> Token {
+    fn read_raw_string_inner(&mut self, terminator: &[u8]) -> (Token, Vec<u8>) {
         let start_loc = self.location();
         let mut buf = Vec::new();
+        let mut terminated = false;
         loop {
             match self.next() {
                 Some(ch) => buf.push(ch),
@@ -1207,19 +1280,37 @@ impl<'ctx> Lexer<'ctx> {
             if buf.ends_with(terminator) {
                 let len = buf.len() - terminator.len();
                 buf.truncate(len);
+                terminated = true;
                 break;
             }
         }
-        Token::String(Ident::from(from_utf8_or_latin1(buf)), StringKind::Raw)
+        let mut written = buf.clone();
+        if terminated {
+            written.extend_from_slice(terminator);
+        }
+        (
+            Token::String(Ident::from(from_utf8_or_latin1(buf)), StringKind::Raw),
+            written,
+        )
     }
 
-    fn read_raw_string(&mut self) -> Token {
+    /// Reads a raw string and its source text beginning at `@`.
+    fn read_raw_string(&mut self) -> (Token, String) {
+        let (token, written) = self.read_raw_string_body();
+        self.breaks += written.iter().filter(|&&ch| ch == b'\n').count() as u32;
+        (
+            token,
+            from_utf8_or_latin1([b"@".as_slice(), &written].concat()),
+        )
+    }
+
+    fn read_raw_string_body(&mut self) -> (Token, Vec<u8>) {
         // We just got the '@'. Let's see what the next character is.
         match self.next() {
             // @<LF> - error
             Some(b'\n') | None => {
                 self.error("unterminated raw string").register(self.context);
-                Token::empty_string()
+                (Token::empty_string(), vec![])
             },
             // @(<terminator string>)<string><terminator string> - no LF in contents
             Some(b'(') => {
@@ -1232,28 +1323,36 @@ impl<'ctx> Lexer<'ctx> {
                         None => {
                             self.error("unterminated raw string terminator")
                                 .register(self.context);
-                            return Token::empty_string();
+                            return (Token::empty_string(), vec![]);
                         },
                     }
                 }
                 if terminator.is_empty() {
                     self.error("empty raw string terminator")
                         .register(self.context);
-                    return Token::empty_string();
+                    return (Token::empty_string(), vec![]);
                 }
-                self.read_raw_string_inner(&terminator)
+                let (token, rest) = self.read_raw_string_inner(&terminator);
+                (token, [b"(".as_slice(), &terminator, b")", &rest].concat())
             },
             Some(b'{') => match self.next() {
                 // @{"<string>"} - LF allowed in contents
-                Some(b'"') => self.read_raw_string_inner(b"\"}"),
+                Some(b'"') => {
+                    let (token, rest) = self.read_raw_string_inner(b"\"}");
+                    (token, [b"{\"".as_slice(), &rest].concat())
+                },
                 // @{<not ">{ -
                 other => {
                     self.put_back(other);
-                    self.read_raw_string_inner(b"{")
+                    let (token, rest) = self.read_raw_string_inner(b"{");
+                    (token, [b"{".as_slice(), &rest].concat())
                 },
             },
             // @<terminator char><string><terminator char>
-            Some(terminator) => self.read_raw_string_inner(&[terminator]),
+            Some(terminator) => {
+                let (token, rest) = self.read_raw_string_inner(&[terminator]);
+                (token, [&[terminator][..], &rest].concat())
+            },
         }
     }
 
@@ -1304,11 +1403,16 @@ impl<'ctx> Lexer<'ctx> {
         loop {
             match self.next() {
                 Some(b'\r') => {},
-                Some(b' ') | Some(b'\t') if !self.at_line_head || skip_newlines > 0 => {
+                Some(ch @ (b' ' | b'\t')) if !self.at_line_head || skip_newlines > 0 => {
+                    // DreamMaker drops a continued line's indentation.
+                    if skip_newlines == 0 && self.gap.continuations == 0 {
+                        self.gap.written.push(ch as char);
+                    }
                     self.close_allowed = false;
                 },
                 Some(b'\n') if skip_newlines == 2 => {
                     skip_newlines = 1;
+                    self.gap.continuations += 1;
                     self.close_allowed = true;
                 },
                 ch => return ch,
@@ -1316,11 +1420,20 @@ impl<'ctx> Lexer<'ctx> {
         }
     }
 
-    fn locate(&self, start: Location, token: Token) -> LocatedToken {
+    fn locate(&mut self, start: Location, token: Token) -> LocatedToken {
+        let gap = std::mem::take(&mut self.gap);
+        if gap.continuations > 0 || gap.written.contains('\t') {
+            self.context.note_spacing(start, gap);
+        }
+        let breaks = std::mem::take(&mut self.breaks);
+        if breaks > 0 {
+            self.context.note_token_breaks(start, breaks);
+        }
         let is_newline = matches!(token, Token!['\n']);
         LocatedToken {
             start,
             token,
+            next_source: None,
             end: {
                 let mut loc = self.location();
                 if is_newline {
@@ -1427,7 +1540,13 @@ impl<'ctx> Iterator for Lexer<'ctx> {
                 },
                 Some(v) => Some(locate!(Token::Punct(v))),
                 None => match first {
-                    b'0'..=b'9' => Some(locate!(self.read_number(first))),
+                    b'0'..=b'9' => {
+                        let (token, text) = self.read_number(first);
+                        if text.as_deref().is_some_and(|t| t != token.to_string()) {
+                            self.context.note_written_text(start, &text.unwrap());
+                        }
+                        Some(locate!(token))
+                    },
                     b'_' | b'a'..=b'z' | b'A'..=b'Z' => {
                         let (ident, ws) = self.read_ident(first);
                         if self.directive == Directive::Hash {
@@ -1449,7 +1568,15 @@ impl<'ctx> Iterator for Lexer<'ctx> {
                         skip_newlines = true;
                         continue;
                     },
-                    b'@' => Some(locate!(self.read_raw_string())),
+                    b'@' => {
+                        let (token, text) = self.read_raw_string();
+                        // Preserve delimiters for stringification, because token display
+                        // normalizes them.
+                        if text != token.to_string() {
+                            self.context.note_written_text(start, &text);
+                        }
+                        Some(locate!(token))
+                    },
                     _ => {
                         if !found_illegal {
                             let mut msg = format!("illegal byte 0x{first:x}");

@@ -145,3 +145,112 @@ fn pragma_consumes_its_whole_line() {
         vec![Ident("X".into(), false)],
     );
 }
+
+#[test]
+fn file_macro_without_an_environment_directory() {
+    // An environment path with no parent directory must not panic.
+    let ctx = dm::Context::default();
+    let pp = Preprocessor::from_buffer(&ctx, "".into(), "__FILE__\n");
+    let tokens: Vec<_> = pp.map(|t| t.token).collect();
+    assert!(
+        tokens
+            .iter()
+            .any(|t| matches!(t, dm::lexer::Token::String(..)))
+    );
+}
+
+/// Preprocesses and stringifies each expression using the test defines
+/// checked against DreamMaker.
+fn stringified(expressions: &[&str]) -> Vec<String> {
+    let defines = "#define S(x) #x\n#define S2(x, y) #x + \"|\" + #y\n#define F(y) S(y)\n#define G(y) S(y + 1)\n#define H(a, b) S(a b)\n#define K(a, b) S(a  b)\n#define V(x...) #x\n#define FV(x...) V(x)\n";
+    let source: String = expressions.iter().map(|e| format!("X = {e}\n")).collect();
+    let ctx = dm::Context::default();
+    let source = format!("{defines}{source}");
+    let pp = Preprocessor::from_buffer(&ctx, "macro_tests.rs".into(), source);
+    let mut strings = Vec::new();
+    let mut tokens = pp.map(|t| t.token).peekable();
+    while let Some(token) = tokens.next() {
+        if let dm::lexer::Token::String(text, _) = token {
+            // `S2` joins its two strings with `"|"`.
+            let mut text = text.to_string();
+            while tokens.next_if(|t| *t == Token![+]).is_some() {
+                if let Some(dm::lexer::Token::String(more, _)) = tokens.next() {
+                    text.push_str(&more);
+                }
+            }
+            strings.push(text);
+        }
+    }
+    ctx.assert_success();
+    strings
+}
+
+#[test]
+fn stringification_matches_dreammaker() {
+    // Each result was checked with DreamMaker 515.1637 and 516.1689. A line
+    // continuation counts as one space, and a continued line's indentation
+    // is dropped. Forwarded arguments keep their spelling and spacing
+    // because DreamMaker substitutes text.
+    let cases = [
+        ("S(a + \\\n\t\tb)", "a +  b"),
+        ("S(a +\\\n\t\tb)", "a + b"),
+        ("S(a + \\\nb)", "a +  b"),
+        ("S(a +   \\\n   b)", "a +    b"),
+        ("S(a\\\n+ b)", "a + b"),
+        ("S(f(a, \\\n\t\tb))", "f(a,  b)"),
+        ("S2(a, \\\n\t\tb)", "a| b"),
+        ("S2(a \\\n\t\t, b)", "a  |b"),
+        ("S(a + \\\n\t\\\n\tb)", "a +   b"),
+        ("S(\\\n\t\ta)", " a"),
+        ("S(a \\\n)", "a  "),
+        ("S( \\\n\t\ta)", " a"),
+        ("S2(a,  \\\n\t\tb)", "a| b"),
+        ("S(a  \\\n\t  )", "a   "),
+        ("S(  \\\n\t\\\n  a)", "  a"),
+        ("S(a.\\\nb)", "a. b"),
+        ("S(a   +   b)", "a   +   b"),
+        ("S( a )", "a "),
+        ("S(\ta\t+\tb\t)", "a\t+\tb\t"),
+        ("S(f( a , b ))", "f( a , b )"),
+        ("F(1e3)", "1e3"),
+        ("F(a  +  b)", "a  +  b"),
+        ("F(\\\n\t\ta)", "a"),
+        ("F(a  )", "a  "),
+        ("G(a  +b)", "a  +b + 1"),
+        ("H(x  y, z  w)", "x  y z  w"),
+        ("F(@\"raw\")", "@\"raw\""),
+        ("F(0x10)", "0x10"),
+        ("F(a\t+\tb)", "a\t+\tb"),
+        ("V(a,  b)", "a,  b"),
+        ("V(a ,b)", "a ,b"),
+        ("V(a, \\\n\t\tb)", "a,  b"),
+        ("V(  a  ,  b  )", "a  ,  b  "),
+        ("FV(a,  b)", "a,  b"),
+        ("F(a + \\\n\t\tb)", "a +  b"),
+        ("K(x, y)", "x  y"),
+        ("F(1.50)", "1.50"),
+        ("H(1e3, 2)", "1e3 2"),
+    ];
+    let (expressions, expected): (Vec<&str>, Vec<&str>) = cases.into_iter().unzip();
+    assert_eq!(stringified(&expressions), expected);
+}
+
+#[test]
+fn file_macro_is_relative_to_the_environment() {
+    // Checked with DreamMaker 515.1637 and 516.1689 using an absolute
+    // environment path.
+    let ctx = dm::Context::default();
+    let mut pp = Preprocessor::from_buffer(&ctx, "/project/world.dme".into(), "X = __FILE__\n");
+    pp.push_file(
+        "/project/code/a.dm".into(),
+        std::io::Cursor::new("X = __FILE__\n"),
+    )
+    .unwrap();
+    let files: Vec<String> = pp
+        .filter_map(|t| match t.token {
+            dm::lexer::Token::String(text, _) => Some(text.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(files, ["code/a.dm", "world.dme"]);
+}

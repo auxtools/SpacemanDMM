@@ -46,6 +46,29 @@ pub struct Context {
     errors: RefCell<Vec<DMError>>,
     /// Time spent reading from disk during preprocessing.
     io_time: Cell<std::time::Duration>,
+    /// Original literal text, indexed by source location, for macro
+    /// stringification.
+    ///
+    /// Preserves formatting such as `1e3` and `1.0`.
+    written_texts: RefCell<std::collections::BTreeMap<Location, Box<str>>>,
+    /// See [`Context::token_breaks`].
+    token_breaks: RefCell<std::collections::BTreeMap<Location, u32>>,
+    /// See [`Context::spacing`].
+    spacings: RefCell<std::collections::BTreeMap<Location, crate::lexer::Spacing>>,
+    /// See [`Context::debug_line`].
+    macro_closes: RefCell<std::collections::BTreeMap<Location, Location>>,
+    /// See [`Context::set_clamp_integer_literals`].
+    clamp_integer_literals: Cell<bool>,
+    /// See [`Context::set_expansions_at_closing_line`].
+    expansions_at_closing_line: Cell<bool>,
+    /// See [`Context::first_macro_start`].
+    macro_starts: RefCell<std::collections::BTreeSet<Location>>,
+    /// Start locations of preprocessor directives.
+    directives: RefCell<std::collections::BTreeSet<Location>>,
+    /// End lines of multiline tokens, indexed by start location.
+    ///
+    /// For interpolated text, only the final segment is recorded.
+    token_ends: RefCell<std::collections::BTreeMap<Location, u32>>,
 }
 
 impl FileList {
@@ -99,6 +122,37 @@ impl Context {
     /// Set a severity at and above which errors will be printed immediately.
     pub fn set_print_severity(&mut self, print_severity: Option<Severity>) {
         self.print_severity = print_severity;
+    }
+
+    /// Enables or disables pre-515.1644 BYOND integer-literal clamping.
+    ///
+    /// When enabled, integer literals above `i32::MAX` clamp to `i32::MAX`,
+    /// including hexadecimal and octal forms. Exponent and decimal-point
+    /// forms are unaffected. Disabled by default.
+    pub fn set_clamp_integer_literals(&self, clamp: bool) {
+        self.clamp_integer_literals.set(clamp);
+    }
+
+    /// Returns whether pre-515.1644 integer-literal clamping is enabled.
+    pub fn clamp_integer_literals(&self) -> bool {
+        self.clamp_integer_literals.get()
+    }
+
+    /// Sets whether multiline macro call expansions are located at the
+    /// closing parenthesis instead of the macro name.
+    ///
+    /// DreamMaker gives those tokens the line of the closing parenthesis in
+    /// debug information, so a compiler reproducing DreamMaker's line numbers
+    /// enables this option. Disabled by default so diagnostics and editor
+    /// features point to the macro name.
+    pub fn set_expansions_at_closing_line(&self, enabled: bool) {
+        self.expansions_at_closing_line.set(enabled);
+    }
+
+    /// Returns whether multiline macro call expansions are located at the
+    /// closing parenthesis.
+    pub fn expansions_at_closing_line(&self) -> bool {
+        self.expansions_at_closing_line.get()
     }
 
     /// Get the configuration.
@@ -328,6 +382,133 @@ impl Context {
 
     // ------------------------------------------------------------------------
     // Errors
+
+    /// Records the closing parenthesis location of a multiline macro call.
+    pub(crate) fn note_macro_close(&self, call: Location, close: Location) {
+        self.macro_closes.borrow_mut().entry(call).or_insert(close);
+    }
+
+    /// Returns the line DreamMaker gives code at `at` in debug information
+    /// and `__LINE__`.
+    ///
+    /// For a multiline macro call located at the macro name, this returns
+    /// the line of the closing parenthesis. Otherwise, it returns `at.line`.
+    pub fn debug_line(&self, at: Location) -> u32 {
+        match self.macro_closes.borrow().get(&at) {
+            Some(close) => close.line,
+            None => at.line,
+        }
+    }
+
+    /// Records the number of line breaks inside the token at `at`.
+    pub(crate) fn note_token_breaks(&self, at: Location, breaks: u32) {
+        self.token_breaks.borrow_mut().insert(at, breaks);
+    }
+
+    /// Returns the number of line breaks inside the token at `at`, excluding
+    /// line continuations.
+    pub(crate) fn token_breaks(&self, at: Location) -> u32 {
+        self.token_breaks.borrow().get(&at).copied().unwrap_or(0)
+    }
+
+    /// Records the whitespace before the token at `at`.
+    pub(crate) fn note_spacing(&self, at: Location, spacing: crate::lexer::Spacing) {
+        self.spacings.borrow_mut().insert(at, spacing);
+    }
+
+    /// Returns the recorded whitespace before the token at `at`, for macro
+    /// stringification.
+    ///
+    /// Whitespace is recorded only when it contains a tab or a line
+    /// continuation. Plain spaces on a single line are derived from column
+    /// numbers instead.
+    pub(crate) fn spacing(&self, at: Location) -> Option<crate::lexer::Spacing> {
+        self.spacings.borrow().get(&at).cloned()
+    }
+
+    /// Records a literal's original source text for macro stringification.
+    pub fn note_written_text(&self, at: Location, text: &str) {
+        self.written_texts.borrow_mut().insert(at, text.into());
+    }
+
+    /// Returns a literal's recorded source text, if available.
+    pub fn written_text(&self, at: Location) -> Option<Box<str>> {
+        self.written_texts.borrow().get(&at).cloned()
+    }
+
+    /// Records a source macro invocation that has no expansion token at its
+    /// location.
+    pub(crate) fn note_macro_start(&self, at: Location) {
+        self.macro_starts.borrow_mut().insert(at);
+    }
+
+    /// Returns the first source macro invocation in `range` that has no
+    /// expansion token at its location.
+    ///
+    /// This covers macros that expand to nothing, as well as multiline macro
+    /// calls when [`Context::expansions_at_closing_line`] is enabled.
+    pub fn first_macro_start(&self, range: std::ops::Range<Location>) -> Option<Location> {
+        self.macro_starts.borrow().range(range).next().copied()
+    }
+
+    /// Records the end line of a multiline token.
+    pub(crate) fn note_token_end(&self, start: Location, line: u32) {
+        self.token_ends.borrow_mut().insert(start, line);
+    }
+
+    /// Returns the end line of the token at `start`, if it spans multiple
+    /// lines.
+    pub fn token_end(&self, start: Location) -> Option<u32> {
+        self.token_ends.borrow().get(&start).copied()
+    }
+
+    /// Records where a preprocessor directive starts.
+    pub(crate) fn note_directive(&self, at: Location) {
+        self.directives.borrow_mut().insert(at);
+    }
+
+    /// Returns the first preprocessor directive in `range`.
+    pub fn first_directive(&self, range: std::ops::Range<Location>) -> Option<Location> {
+        self.directives.borrow().range(range).next().copied()
+    }
+
+    /// Clears all location data recorded for a file before it is lexed again.
+    pub(crate) fn forget_file_locations(&self, file: FileId) {
+        let range = Location {
+            file,
+            line: 0,
+            column: 0,
+        }..=Location {
+            file,
+            line: u32::MAX,
+            column: u16::MAX,
+        };
+        fn forget<V>(
+            map: &mut std::collections::BTreeMap<Location, V>,
+            range: std::ops::RangeInclusive<Location>,
+        ) {
+            let keys: Vec<Location> = map.range(range).map(|(&k, _)| k).collect();
+            for key in keys {
+                map.remove(&key);
+            }
+        }
+        fn forget_set(
+            set: &mut std::collections::BTreeSet<Location>,
+            range: std::ops::RangeInclusive<Location>,
+        ) {
+            let keys: Vec<Location> = set.range(range).copied().collect();
+            for key in keys {
+                set.remove(&key);
+            }
+        }
+        forget(&mut self.written_texts.borrow_mut(), range.clone());
+        forget(&mut self.token_ends.borrow_mut(), range.clone());
+        forget(&mut self.macro_closes.borrow_mut(), range.clone());
+        forget(&mut self.spacings.borrow_mut(), range.clone());
+        forget(&mut self.token_breaks.borrow_mut(), range.clone());
+        forget_set(&mut self.macro_starts.borrow_mut(), range.clone());
+        forget_set(&mut self.directives.borrow_mut(), range);
+    }
 
     /// Push an error or other diagnostic to the context.
     pub fn register_error(&self, error: DMError) {

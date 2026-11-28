@@ -24,6 +24,10 @@ pub struct IndentProcessor<'ctx, I> {
     current_spaces: Option<usize>,
     parentheses: usize,
     eof_yielded: bool,
+    /// Indices of output tokens waiting for the next source token's location.
+    ///
+    /// Doc comments are skipped when finding that token.
+    unended: Vec<usize>,
 }
 
 impl<'ctx, I> IndentProcessor<'ctx, I>
@@ -44,6 +48,7 @@ where
             current_spaces: None,
             parentheses: 0,
             eof_yielded: false,
+            unended: Vec::new(),
         }
     }
 
@@ -53,12 +58,19 @@ where
             .push_back(LocatedToken::new(self.last_input_loc, tok));
     }
 
+    /// Emits a synthetic indentation token at the end of the previous line.
+    ///
+    /// The token records the location of the next source token, skipping doc
+    /// comments.
     #[inline]
-    fn push_eol(&mut self, tok: Token) {
-        self.output.push_back(LocatedToken::new(
-            self.eol_location.unwrap_or(self.last_input_loc),
-            tok,
-        ));
+    fn push_eol(&mut self, tok: Token, doc_comment: bool) {
+        if doc_comment {
+            self.unended.push(self.output.len());
+        }
+        self.output.push_back(LocatedToken {
+            next_source: Some(self.last_input_loc),
+            ..LocatedToken::new(self.eol_location.unwrap_or(self.last_input_loc), tok)
+        });
     }
 
     fn real_next(&mut self, read: LocatedToken) {
@@ -83,6 +95,13 @@ where
                 return;
             },
             _ => {},
+        }
+
+        let doc_comment = matches!(read.token, Token::DocComment(_));
+        if !doc_comment {
+            for at in self.unended.drain(..) {
+                self.output[at].next_source = Some(read.start);
+            }
         }
 
         // handle pre-existing braces
@@ -130,7 +149,7 @@ where
 
             if indents + 1 == new_indents {
                 // single indent
-                self.push_eol(Token!['{']);
+                self.push_eol(Token!['{'], doc_comment);
             } else if indents < new_indents {
                 // multiple indent is an error, register it but let it work
                 DMError::new(
@@ -142,19 +161,19 @@ where
                 )
                 .register(self.context);
                 for _ in indents..new_indents {
-                    self.push_eol(Token!['{']);
+                    self.push_eol(Token!['{'], doc_comment);
                 }
             } else if indents == new_indents + 1 {
                 // single unindent
-                self.push_eol(Token!['}']);
+                self.push_eol(Token!['}'], doc_comment);
             } else if indents > new_indents {
                 // multiple unindent
                 for _ in new_indents..indents {
-                    self.push_eol(Token!['}']);
+                    self.push_eol(Token!['}'], doc_comment);
                 }
             } else {
                 // same indent as before
-                self.push_eol(Token![;]);
+                self.push_eol(Token![;], doc_comment);
             }
         }
 
@@ -198,11 +217,15 @@ where
 
     fn next(&mut self) -> Option<LocatedToken> {
         loop {
-            if let Some(token) = self.output.pop_front() {
+            if !self.unended.is_empty() {
+                // Wait for the next source token to fill in pending token locations.
+            } else if let Some(token) = self.output.pop_front() {
                 return Some(token);
-            } else if let Some(tok) = self.inner.next() {
+            }
+            if let Some(tok) = self.inner.next() {
                 self.real_next(tok);
             } else if !self.eof_yielded {
+                self.unended.clear();
                 self.push(Token![;]);
                 if let Some((_, indents)) = self.current {
                     for _ in 0..indents {
