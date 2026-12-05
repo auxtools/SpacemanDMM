@@ -23,6 +23,10 @@ pub struct IndentProcessor<'ctx, I> {
     // The number of spaces/tabs accumulated on the current line. None when not at line head.
     current_spaces: Option<usize>,
     parentheses: usize,
+    /// Open `[` and `?[`. A line break inside them does not end the
+    /// statement, but a change of indentation still opens or closes a block,
+    /// as DreamMaker does.
+    brackets: usize,
     eof_yielded: bool,
     /// Indices of output tokens waiting for the next source token's location.
     ///
@@ -47,6 +51,7 @@ where
             current: None,
             current_spaces: None,
             parentheses: 0,
+            brackets: 0,
             eof_yielded: false,
             unended: Vec::new(),
         }
@@ -171,7 +176,7 @@ where
                 for _ in new_indents..indents {
                     self.push_eol(Token!['}'], doc_comment);
                 }
-            } else {
+            } else if self.brackets == 0 {
                 // same indent as before
                 self.push_eol(Token![;], doc_comment);
             }
@@ -200,6 +205,12 @@ where
             },
             Token![')'] => {
                 self.parentheses = self.parentheses.saturating_sub(1);
+            },
+            Token!['['] | Token![?'['] => {
+                self.brackets += 1;
+            },
+            Token![']'] => {
+                self.brackets = self.brackets.saturating_sub(1);
             },
             _ => {},
         }

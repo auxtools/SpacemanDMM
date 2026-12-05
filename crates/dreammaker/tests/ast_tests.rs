@@ -892,6 +892,55 @@ fn colon_follows_a_literal() {
 }
 
 #[test]
+fn line_breaks_inside_brackets_continue_the_statement() {
+    with_code(
+        "
+/proc/f()
+    return 1
+/proc/test(list/l)
+    ++l[
+    f()]
+    l[
+    f()
+    ] = 1
+    var/list/z[
+    5]
+    return l?[
+    1][
+    f(
+            1)]
+",
+        |context, tree| {
+            context.assert_success();
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            assert_eq!(code.len(), 4, "{code:?}");
+        },
+    );
+}
+
+#[test]
+fn indentation_changes_inside_brackets_are_errors() {
+    for code in [
+        "
+/proc/test(list/l)
+    ++l[
+        1]
+",
+        "
+/proc/test(list/l)
+    if (l)
+        ++l[
+    1]
+",
+    ] {
+        with_code(code, |context, _| {
+            assert_eq!(context.errors().len(), 1, "{code}");
+        });
+    }
+}
+
+#[test]
 fn empty_arguments_are_null() {
     with_code(
         "
