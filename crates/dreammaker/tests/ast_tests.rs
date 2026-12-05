@@ -941,6 +941,42 @@ fn indentation_changes_inside_brackets_are_errors() {
 }
 
 #[test]
+fn line_breaks_inside_brackets_only_after_the_open_or_before_the_close() {
+    with_code(
+        r#"
+/proc/f(a)
+    return 1
+/proc/test(list/l, a)
+    l[
+    f()
+    ] = 1
+    l[l[
+    1]
+    ] = 2
+    l[f(
+    1)
+    ] = 3
+    var/x = "[l[
+    1]]"
+    return x
+"#,
+        |context, _| context.assert_success(),
+    );
+    for code in [
+        "/proc/test(list/l, a)\n    l[1 +\n    2] = 3\n",
+        "/proc/test(list/l, a)\n    l[1\n    + 2] = 3\n",
+        "/proc/test(list/l, a)\n    l[a ?\n    1 : 2] = 3\n",
+        "/proc/test(list/l, a)\n    l[a.\n    len] = 3\n",
+        "/proc/test(list/l, a)\n    l[-\n    1] = 3\n",
+        "/proc/test(list/l, a)\n    l[l[1]\n    + 1] = 3\n",
+    ] {
+        with_code(code, |context, _| {
+            assert!(!context.errors().is_empty(), "{code}");
+        });
+    }
+}
+
+#[test]
 fn empty_arguments_are_null() {
     with_code(
         "

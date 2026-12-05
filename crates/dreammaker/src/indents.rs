@@ -23,10 +23,13 @@ pub struct IndentProcessor<'ctx, I> {
     // The number of spaces/tabs accumulated on the current line. None when not at line head.
     current_spaces: Option<usize>,
     parentheses: usize,
-    /// Open `[` and `?[`. A line break inside them does not end the
-    /// statement, but a change of indentation still opens or closes a block,
-    /// as DreamMaker does.
+    /// Open `[` and `?[`. Inside them, DreamMaker does not end the statement
+    /// at a line break directly after the `[` or directly before a `]`, as
+    /// long as the indentation stays the same. A change of indentation still
+    /// opens or closes a block.
     brackets: usize,
+    /// Whether the last token was `[` or `?[`.
+    after_open_bracket: bool,
     eof_yielded: bool,
     /// Indices of output tokens waiting for the next source token's location.
     ///
@@ -52,6 +55,7 @@ where
             current_spaces: None,
             parentheses: 0,
             brackets: 0,
+            after_open_bracket: false,
             eof_yielded: false,
             unended: Vec::new(),
         }
@@ -176,7 +180,9 @@ where
                 for _ in new_indents..indents {
                     self.push_eol(Token!['}'], doc_comment);
                 }
-            } else if self.brackets == 0 {
+            } else if self.brackets == 0
+                || !(self.after_open_bracket || matches!(read.token, Token![']']))
+            {
                 // same indent as before
                 self.push_eol(Token![;], doc_comment);
             }
@@ -215,6 +221,9 @@ where
             _ => {},
         }
 
+        if !doc_comment {
+            self.after_open_bracket = matches!(read.token, Token!['['] | Token![?'[']);
+        }
         self.eol_location = None;
         self.output.push_back(read);
     }
