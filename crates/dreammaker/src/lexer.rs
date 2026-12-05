@@ -1385,6 +1385,12 @@ impl<'ctx> Lexer<'ctx> {
         candidate
     }
 
+    /// A literal can be followed by a close `:`, as in `"abc":f()`.
+    fn literal(&mut self, token: Token) -> Token {
+        self.close_allowed = true;
+        token
+    }
+
     fn check_close(&mut self, mut punct: Punctuation) -> Punctuation {
         let close = punct.close();
         if punct != close {
@@ -1508,15 +1514,18 @@ impl<'ctx> Iterator for Lexer<'ctx> {
                     }
                     continue;
                 },
-                Some(SingleQuote) => Some(locate!(Token::Resource(self.read_resource().into()))),
-                Some(DoubleQuote) => {
-                    Some(locate!(self.read_string(StringKind::Normal, b"\"", false)))
+                Some(SingleQuote) => {
+                    let token = Token::Resource(self.read_resource().into());
+                    Some(locate!(self.literal(token)))
                 },
-                Some(BlockString) => Some(locate!(self.read_string(
-                    StringKind::Document,
-                    b"\"}",
-                    false,
-                ))),
+                Some(DoubleQuote) => {
+                    let token = self.read_string(StringKind::Normal, b"\"", false);
+                    Some(locate!(self.literal(token)))
+                },
+                Some(BlockString) => {
+                    let token = self.read_string(StringKind::Document, b"\"}", false);
+                    Some(locate!(self.literal(token)))
+                },
                 Some(lbr @ LBracket | lbr @ SafeLBracket) => {
                     if let Some(interp) = self.interp_stack.last_mut() {
                         interp.bracket_depth += 1;
@@ -1527,7 +1536,8 @@ impl<'ctx> Iterator for Lexer<'ctx> {
                     if let Some(mut interp) = self.interp_stack.pop() {
                         interp.bracket_depth -= 1;
                         if interp.bracket_depth == 0 {
-                            return Some(locate!(self.read_string(interp.kind, interp.end, true)));
+                            let token = self.read_string(interp.kind, interp.end, true);
+                            return Some(locate!(self.literal(token)));
                         }
                         self.interp_stack.push(interp);
                     }
@@ -1545,7 +1555,7 @@ impl<'ctx> Iterator for Lexer<'ctx> {
                         if text.as_deref().is_some_and(|t| t != token.to_string()) {
                             self.context.note_written_text(start, &text.unwrap());
                         }
-                        Some(locate!(token))
+                        Some(locate!(self.literal(token)))
                     },
                     b'_' | b'a'..=b'z' | b'A'..=b'Z' => {
                         let (ident, ws) = self.read_ident(first);
@@ -1575,7 +1585,7 @@ impl<'ctx> Iterator for Lexer<'ctx> {
                         if text != token.to_string() {
                             self.context.note_written_text(start, &text);
                         }
-                        Some(locate!(token))
+                        Some(locate!(self.literal(token)))
                     },
                     _ => {
                         if !found_illegal {

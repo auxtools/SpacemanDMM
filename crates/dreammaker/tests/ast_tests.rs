@@ -843,6 +843,55 @@ fn for_in_ranges_and_operators_still_need_a_variable() {
 }
 
 #[test]
+fn colon_follows_a_literal() {
+    with_code(
+        r#"
+/proc/test(a)
+    return "abc":g()
+    return "[a]abc":y
+    return {"abc"}:g()
+    return @"abc":g()
+    return 1:y
+    return 1.5:g()
+    return a ? "a":"b"
+    return a ? 1:a
+"#,
+        |context, tree| {
+            context.assert_success();
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            let returned = |i: usize| match &code[i].elem {
+                Statement::Return(Some(expr)) => expr,
+                other => panic!("expected return, got {other:?}"),
+            };
+            for i in 0..6 {
+                match returned(i) {
+                    Expression::Base { follow, .. } => assert!(
+                        matches!(
+                            follow[..],
+                            [Spanned {
+                                elem: Follow::Call(PropertyAccessKind::Colon, ..)
+                                    | Follow::Field(PropertyAccessKind::Colon, _),
+                                ..
+                            }]
+                        ),
+                        "{follow:?}"
+                    ),
+                    other => panic!("expected a colon follow, got {other:?}"),
+                }
+            }
+            for i in 6..8 {
+                assert!(
+                    matches!(returned(i), Expression::TernaryOp { .. }),
+                    "{:?}",
+                    returned(i)
+                );
+            }
+        },
+    );
+}
+
+#[test]
 fn empty_arguments_are_null() {
     with_code(
         "
