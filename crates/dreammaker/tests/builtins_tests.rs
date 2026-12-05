@@ -69,3 +69,12 @@ fn exception_macro_passes_file_and_line() {
         },
     );
 }
+
+#[test]
+fn types_of_byond_516_declare_their_constant_vars() {
+    let tree = ObjectTree::with_builtins();
+    for (ty, name) in [("/alist", "vars"), ("/pixloc", "type"), ("/vector", "type")] {
+        let decl = tree.find(ty).unwrap().get_var_declaration(name).unwrap();
+        assert!(decl.var_type.flags.is_const(), "{ty}/var/{name}");
+    }
+}

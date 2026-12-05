@@ -662,6 +662,7 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         alist;
         alist/var/const/type;
         alist/var/const/parent_type;
+        alist/var/const/list/vars;
         alist/var/tag;
         alist/proc/operator[]();
         alist/proc/Add(Item1, Item2/*,...*/);
@@ -1300,6 +1301,7 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         proc/pixloc(x, y, z);
 
         pixloc;
+        pixloc/var/const/type;
         pixloc/var/atom/loc;
         pixloc/var/step_x;
         pixloc/var/step_y;
@@ -1310,6 +1312,7 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         proc/vector(x, y, z);
 
         vector;
+        vector/var/const/type;
         vector/var/len;
         vector/var/size;
         vector/var/x;
