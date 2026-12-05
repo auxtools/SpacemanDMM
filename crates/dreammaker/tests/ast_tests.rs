@@ -977,6 +977,33 @@ fn line_breaks_inside_brackets_only_after_the_open_or_before_the_close() {
 }
 
 #[test]
+fn locate_and_input_lists_end_at_a_ternary_colon() {
+    with_code(
+        r#"
+/proc/test(a, b)
+    var/x = a ? locate(/datum) in "x":b
+    var/y = a ? input("x") in 1:b
+    return list(x, y)
+"#,
+        |context, tree| {
+            context.assert_success();
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            for statement in &code[..2] {
+                match &statement.elem {
+                    Statement::Var(var) => assert!(
+                        matches!(var.value, Some(Expression::TernaryOp { .. })),
+                        "{:?}",
+                        var.value
+                    ),
+                    other => panic!("expected var, got {other:?}"),
+                }
+            }
+        },
+    );
+}
+
+#[test]
 fn empty_arguments_are_null() {
     with_code(
         "

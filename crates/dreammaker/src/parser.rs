@@ -1074,7 +1074,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
 
                 let expression = require!(self.expression());
                 // TODO: save `in` expression?
-                let (input_type, _) = require!(self.input_specifier());
+                let (input_type, _) = require!(self.input_specifier(false));
 
                 // We have to annotate prior to consuming the statement terminator, as we
                 // will otherwise consume following whitespace resulting in a bad annotation range
@@ -1131,7 +1131,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
 
                 let input_type = if var_type.is_some() {
                     // TODO: save `in` expression?
-                    require!(self.input_specifier()).0
+                    require!(self.input_specifier(false)).0
                 } else {
                     None
                 };
@@ -1479,7 +1479,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         } else {
             None
         };
-        let (input_type, in_list) = require!(self.input_specifier());
+        let (input_type, in_list) = require!(self.input_specifier(false));
         var_type.input_type = input_type;
 
         // Allow a trailing `;` since BYOND accepts it, but this is dumb
@@ -1514,7 +1514,10 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
     }
 
     /// Parse an optional 'as' input_type and 'in' expression pair.
-    fn input_specifier(&mut self) -> Status<(Option<InputType>, Option<Expression>)> {
+    fn input_specifier(
+        &mut self,
+        in_ternary: bool,
+    ) -> Status<(Option<InputType>, Option<Expression>)> {
         // as obj|turf
         let input_type = if let Some(()) = self.exact_ident(ident!("as"))? {
             Some(require!(self.input_type()))
@@ -1524,7 +1527,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         // `in view(7)` or `in list("a", "b")` or ...
         let in_list;
         if let Some(()) = self.exact(Token![in])? {
-            in_list = Some(require!(self.expression()));
+            in_list = Some(require!(self.expression_ex(None, in_ternary)));
             // in case it is out of order
             if let Some(()) = self.exact_ident(ident!("as"))? {
                 self.error("`as` clause should precede `in` clause, and is being ignored")
@@ -2275,7 +2278,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                     var_suffix.into_initializer()
                 };
                 let (input_types, in_list) = if !in_for {
-                    require!(self.input_specifier())
+                    require!(self.input_specifier(false))
                 } else {
                     (None, None)
                 };
@@ -2628,9 +2631,9 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
 
         let mut belongs_to = Vec::new();
         let term = if unary_ops.is_empty() {
-            leading!(self.term(&mut belongs_to))
+            leading!(self.term(&mut belongs_to, in_ternary))
         } else {
-            require!(self.term(&mut belongs_to))
+            require!(self.term(&mut belongs_to, in_ternary))
         };
         // Preserve base for `/type::var`.
         let mut typepath_base = match &term.elem {
@@ -2670,7 +2673,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         })
     }
 
-    fn term(&mut self, belongs_to: &mut Vec<Ident>) -> Status<Spanned<Term>> {
+    fn term(&mut self, belongs_to: &mut Vec<Ident>, in_ternary: bool) -> Status<Spanned<Term>> {
         let start = self.updated_location();
         // We look for a lot of different words here, so just explain the categories.
         self.expected("literal");
@@ -2795,7 +2798,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             // term :: 'input' arglist input_specifier
             Token::Ident(i, _) if *i == ident!("input") => match self.arguments(&[], &ident!("input"))? {
                 Some(args) => {
-                    let (input_type, in_list) = require!(self.input_specifier());
+                    let (input_type, in_list) = require!(self.input_specifier(in_ternary));
                     Term::Input {
                         args,
                         input_type,
@@ -2826,7 +2829,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                                 .with_severity(Severity::Warning)
                                 .register(self.context);
                         }
-                        Some(Box::new(require!(self.expression())))
+                        Some(Box::new(require!(self.expression_ex(None, in_ternary))))
                     } else {
                         None
                     };
