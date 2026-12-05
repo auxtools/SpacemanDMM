@@ -1999,7 +1999,7 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
             Statement::ForList(for_list) => {
                 let ForListStatement {
                     var_type,
-                    name,
+                    var,
                     input_type,
                     in_list,
                     block,
@@ -2053,8 +2053,23 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
                         },
                     }
                 }
-                if let Some(var_type) = var_type {
-                    self.visit_var(location, var_type, name, None, &mut scoped_locals);
+                match var {
+                    ForListVar::Name(name) => {
+                        if let Some(var_type) = var_type {
+                            self.visit_var(location, var_type, name, None, &mut scoped_locals);
+                        }
+                    },
+                    ForListVar::Place(place) => {
+                        let place =
+                            self.visit_expression(location, place, None, &mut scoped_locals);
+                        if let Some(true) = place.is_impure {
+                            self.env.impure_procs.insert_violator(
+                                self.proc_ref,
+                                "Assignment on purity breaking expression",
+                                location,
+                            );
+                        }
+                    },
                 }
                 let mut state = self.visit_block(block, &mut scoped_locals, false);
                 state.end_loop();

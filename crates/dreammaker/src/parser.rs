@@ -1957,10 +1957,10 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 }
             } else if let Some(init) = init {
                 // in-list form ("for list")
-                let (var_type, name) = match init {
+                let (var_type, var) = match init {
                     // this is a really terrible way to do this
                     Statement::Var(vs) => match vs.value {
-                        None => (Some(vs.var_type), vs.name),
+                        None => (Some(vs.var_type), ForListVar::Name(vs.name)),
                         Some(value) => {
                             // for(var/a = 1 to
                             require!(self.exact_ident(ident!("to")));
@@ -1991,7 +1991,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                         lhs,
                         rhs,
                     }) => {
-                        let Some(name) = lhs.into_ident() else {
+                        let Some(var) = ForListVar::from_expression(*lhs) else {
                             return Err(self.error("for-list must start with variable"));
                         };
                         match *rhs {
@@ -2000,6 +2000,9 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                                 lhs,
                                 rhs,
                             } => {
+                                let ForListVar::Name(name) = var else {
+                                    return Err(self.error("for-list must start with variable"));
+                                };
                                 return spanned(require!(self.for_range(None, name, *lhs, *rhs)));
                             },
                             rhs => {
@@ -2007,7 +2010,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                                 require!(self.exact(Token![')']));
                                 return spanned(Statement::ForList(Box::new(ForListStatement {
                                     var_type: None,
-                                    name,
+                                    var,
                                     input_type: None,
                                     in_list: Some(rhs),
                                     block: require!(self.block()),
@@ -2015,9 +2018,10 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                             },
                         }
                     },
-                    Statement::Expr(expr) => match expr.into_ident() {
-                        Some(name) => (None, name),
-                        _ => return Err(self.error("for-list must start with variable")),
+                    // DreamMaker assigns each item to any place, such as `a.b` or `a::b`.
+                    Statement::Expr(expr) => match ForListVar::from_expression(expr) {
+                        Some(var) => (None, var),
+                        None => return Err(self.error("for-list must start with variable")),
                     },
                     _ => return Err(self.error("for-list must start with variable")),
                 };
@@ -2033,6 +2037,9 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 let in_list = if let Some(()) = self.exact(Token![in])? {
                     let value = require!(self.expression());
                     if let Some(()) = self.exact_ident(ident!("to"))? {
+                        let ForListVar::Name(name) = var else {
+                            return Err(self.error("for-list must start with variable"));
+                        };
                         let rhs = require!(self.expression());
                         return spanned(require!(self.for_range(var_type, name, value, rhs)));
                     }
@@ -2044,7 +2051,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 require!(self.exact(Token![')']));
                 spanned(Statement::ForList(Box::new(ForListStatement {
                     var_type,
-                    name,
+                    var,
                     input_type,
                     in_list,
                     block: require!(self.block()),

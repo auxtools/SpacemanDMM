@@ -764,6 +764,85 @@ fn for_in_keeps_its_type_clause() {
 }
 
 #[test]
+fn for_in_assigns_to_any_place() {
+    with_code(
+        "
+/datum/w
+    var/y
+    var/datum/w/n
+    var/static/s
+/proc/test(datum/w/a, list/l)
+    for (a.y in list(5))
+        return
+    for (a.n.y in list(5))
+        return
+    for (a::s in list(5))
+        return
+    for (a::s.y in list(5))
+        return
+    for (l[1] as anything in list(5))
+        return
+    for (a.y)
+        return
+    for (var/x in list(5))
+        return
+    for (x in list(5))
+        return
+",
+        |context, tree| {
+            context.assert_success();
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            let vars: Vec<_> = code
+                .iter()
+                .map(|statement| match &statement.elem {
+                    Statement::ForList(for_list) => match &for_list.var {
+                        ForListVar::Name(name) => Some(name.as_str()),
+                        ForListVar::Place(Expression::Base { .. }) => None,
+                        other => panic!("expected a place, got {other:?}"),
+                    },
+                    other => panic!("expected ForList, got {other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                vars,
+                [None, None, None, None, None, None, Some("x"), Some("x")]
+            );
+        },
+    );
+}
+
+#[test]
+fn for_in_ranges_and_operators_still_need_a_variable() {
+    with_code(
+        "
+/datum/w
+    var/y
+/proc/in_range(datum/w/a)
+    for (a.y in 1 to 3)
+        return
+/proc/in_operator(datum/w/a)
+    for (a + 1 in list(5))
+        return
+",
+        |context, _| {
+            let errors: Vec<_> = context
+                .errors()
+                .iter()
+                .map(|e| e.description().to_owned())
+                .collect();
+            assert_eq!(errors.len(), 2, "{errors:?}");
+            assert!(
+                errors
+                    .iter()
+                    .all(|e| e.starts_with("for-list must start with variable")),
+                "{errors:?}"
+            );
+        },
+    );
+}
+
+#[test]
 fn empty_arguments_are_null() {
     with_code(
         "

@@ -1658,12 +1658,48 @@ pub enum Case {
 #[derive(Debug, Clone, PartialEq, GetSize)]
 pub struct ForListStatement {
     pub var_type: Option<VarType>,
-    pub name: Ident,
+    pub var: ForListVar,
     /// If zero, uses the declared type of the variable.
     pub input_type: Option<InputType>,
     /// Defaults to 'world'.
     pub in_list: Option<Expression>,
     pub block: Block,
+}
+
+/// The place a `for (... in ...)` loop assigns each item to.
+#[derive(Debug, Clone, PartialEq, GetSize)]
+pub enum ForListVar {
+    /// A variable by name, declared by the loop when `var_type` is set.
+    Name(Ident),
+    /// Any other expression, such as `a.b`, `a::b`, or `l[1]`. DreamMaker
+    /// assigns each item to it as it would with `=`.
+    Place(Expression),
+}
+
+impl ForListVar {
+    /// The loop variable an expression names: a plain name, or any other
+    /// term with its follows. Other expressions, such as operators, are not
+    /// loop variables.
+    pub fn from_expression(expr: Expression) -> Option<ForListVar> {
+        match expr {
+            Expression::Base {
+                ref term,
+                ref follow,
+            } if follow.is_empty() && matches!(term.elem, Term::Ident(_)) => {
+                expr.into_ident().map(ForListVar::Name)
+            },
+            Expression::Base { .. } => Some(ForListVar::Place(expr)),
+            _ => None,
+        }
+    }
+
+    /// The variable's name, when the loop variable is a plain name.
+    pub fn name(&self) -> Option<&Ident> {
+        match self {
+            ForListVar::Name(name) => Some(name),
+            ForListVar::Place(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, GetSize)]
