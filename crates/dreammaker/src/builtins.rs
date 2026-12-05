@@ -1287,15 +1287,15 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
 
         callee;
         callee/var/args;
-        callee/var/callee/caller;
-        callee/var/category;
-        callee/var/desc;
-        callee/var/file;
-        callee/var/name;
-        callee/var/line;
+        callee/var/const/callee/caller;
+        callee/var/const/category;
+        callee/var/const/desc;
+        callee/var/const/file;
+        callee/var/const/name;
+        callee/var/const/line;
         callee/var/proc;
         callee/var/src;
-        callee/var/type;
+        callee/var/const/type;
         callee/var/usr;
 
         proc/pixloc(x, y, z);

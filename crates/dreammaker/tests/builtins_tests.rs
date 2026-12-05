@@ -78,3 +78,17 @@ fn types_of_byond_516_declare_their_constant_vars() {
         assert!(decl.var_type.flags.is_const(), "{ty}/var/{name}");
     }
 }
+
+#[test]
+fn callee_vars_dreammaker_refuses_to_change_are_constant() {
+    let tree = ObjectTree::with_builtins();
+    let callee = tree.find("/callee").unwrap();
+    for name in ["caller", "category", "desc", "file", "name", "line", "type"] {
+        let decl = callee.get_var_declaration(name).unwrap();
+        assert!(decl.var_type.flags.is_const(), "/callee/var/{name}");
+    }
+    for name in ["args", "proc", "src", "usr"] {
+        let decl = callee.get_var_declaration(name).unwrap();
+        assert!(!decl.var_type.flags.is_const(), "/callee/var/{name}");
+    }
+}
