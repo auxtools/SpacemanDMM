@@ -583,6 +583,11 @@ impl<'ctx> Preprocessor<'ctx> {
         &self.maps
     }
 
+    /// Included `.dms` files in order.
+    pub fn scripts(&self) -> &[PathBuf] {
+        &self.scripts
+    }
+
     /// Access the ifdef history.
     pub fn ifdef_history(&self) -> &IntervalTree<Location, bool> {
         &self.ifdef_history
