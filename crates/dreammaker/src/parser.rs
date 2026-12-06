@@ -2472,12 +2472,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             self.note_operator();
 
             // trampoline high-strength expression parts as the lhs of the newly found op
-            expr = require!(self.expression_part(
-                expr,
-                info,
-                strength,
-                in_ternary || info.strength == Strength::Conditional
-            ));
+            expr = require!(self.expression_part(expr, info, strength, in_ternary));
         }
         success(expr)
     }
@@ -2492,9 +2487,12 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
     ) -> Status<Expression> {
         use std::cmp::Ordering;
 
+        // Between `?` and its `:`, a `:` directly after a literal ends the
+        // branch instead of starting a field or call follow.
+        let awaiting_colon = in_ternary || prev_op.strength == Strength::Conditional;
         let mut bits = vec![lhs];
         let mut ops = vec![prev_op.oper];
-        let mut rhs = require!(self.group(in_ternary));
+        let mut rhs = require!(self.group(awaiting_colon));
         loop {
             // try to read the next operator...
             self.expected("operator");
@@ -2509,12 +2507,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                     // the operator is stronger than us... recurse down
                     self.take();
                     self.note_operator();
-                    rhs = require!(self.expression_part(
-                        rhs,
-                        info,
-                        strength,
-                        in_ternary || info.strength == Strength::Conditional
-                    ));
+                    rhs = require!(self.expression_part(rhs, info, strength, awaiting_colon));
                 },
                 Ordering::Greater => {
                     // the operator is weaker than us... return up
@@ -2526,7 +2519,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                     self.note_operator();
                     ops.push(info.oper);
                     bits.push(rhs);
-                    rhs = require!(self.group(in_ternary));
+                    rhs = require!(self.group(awaiting_colon));
                 },
             }
         }
@@ -2553,8 +2546,11 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                     Token![:] |
                     Token![CloseColon] => {},
                 } else return Err(self.parse_error()));
-                // Read the else branch.
-                let else_ = match self.expression_ex(Some(Strength::Conditional), true)? {
+                // Read the else branch. Only enclosing ternaries still wait
+                // for their `:` there.
+                let else_ = match self
+                    .expression_ex(Some(Strength::Conditional), in_ternary || !bits.is_empty())?
+                {
                     Some(else_) => else_,
                     None => {
                         self.error("missing else arm of conditional operator should be replaced with `null`")

@@ -892,6 +892,80 @@ fn colon_follows_a_literal() {
 }
 
 #[test]
+fn colon_follows_a_literal_in_a_ternary_else_branch() {
+    with_code(
+        r#"
+/proc/test(a, b, list/l)
+    return a ? 1 : "x":len
+    return a ? 1 : b ? 2 : "x":len
+    return a ? (b ? 1 : "x":len) : 2
+    return a ? 1 : l[a ? 1 : "x":len]
+    return "[a ? 1 : "x":len]"
+"#,
+        |context, tree| {
+            context.assert_success();
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            let mut follows = 0;
+            for statement in code.iter() {
+                let Statement::Return(Some(expr)) = &statement.elem else {
+                    panic!("expected return, got {:?}", statement.elem);
+                };
+                fn count(expr: &Expression, follows: &mut usize) {
+                    match expr {
+                        Expression::Base { term, follow } => {
+                            if let Term::String(_) = term.elem {
+                                if let [
+                                    Spanned {
+                                        elem: Follow::Field(PropertyAccessKind::Colon, name),
+                                        ..
+                                    },
+                                ] = &follow[..]
+                                {
+                                    assert_eq!(name.as_str(), "len");
+                                    *follows += 1;
+                                }
+                            }
+                            match &term.elem {
+                                Term::Expr(inner) => count(inner, follows),
+                                Term::InterpString(_, parts) => {
+                                    for (part, _) in parts.iter() {
+                                        count(part.as_ref().unwrap(), follows);
+                                    }
+                                },
+                                _ => {},
+                            }
+                            for each in follow.iter() {
+                                if let Follow::Index(_, index) = &each.elem {
+                                    count(index, follows);
+                                }
+                            }
+                        },
+                        Expression::TernaryOp { cond, if_, else_ } => {
+                            count(cond, follows);
+                            count(if_, follows);
+                            count(else_, follows);
+                        },
+                        Expression::BinaryOp { lhs, rhs, .. }
+                        | Expression::AssignOp { lhs, rhs, .. } => {
+                            count(lhs, follows);
+                            count(rhs, follows);
+                        },
+                    }
+                }
+                count(expr, &mut follows);
+            }
+            assert_eq!(follows, 5);
+        },
+    );
+    for code in ["/proc/test(a)\n    return a ? a ? 1 : \"x\":y : 2\n"] {
+        with_code(code, |context, _| {
+            assert!(!context.errors().is_empty(), "{code}");
+        });
+    }
+}
+
+#[test]
 fn line_breaks_inside_brackets_continue_the_statement() {
     with_code(
         "
