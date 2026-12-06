@@ -2129,11 +2129,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             self.skip_phantom_semicolons()?;
             require!(self.exact_ident(ident!("catch")));
             let catch_params = if let Some(()) = self.exact(Token!['('])? {
-                require!(self.separated(Token![,], Token![')'], None, |this| {
-                    // TODO: improve upon this cheap approximation
-                    let (_, path) = leading!(this.tree_path(true));
-                    success(AbsolutePath::from_iter(path))
-                }))
+                require!(self.separated(Token![,], Token![')'], None, Self::catch_parameter))
             } else {
                 Vec::new()
             };
@@ -2383,6 +2379,26 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         } else {
             success(Case::Exact(first))
         }
+    }
+
+    fn catch_parameter(&mut self) -> Status<CatchParameter> {
+        if let Some(()) = self.exact_ident(ident!("var"))? {
+            let (_, mut path) = require!(self.tree_path(true));
+            let Some(name) = path.pop() else {
+                return Err(self.error("`var` must be followed by a name"));
+            };
+            let value = if let Some(()) = self.exact(Token![=])? {
+                Some(require!(self.expression()))
+            } else {
+                None
+            };
+            return success(CatchParameter::Var(VarStatement {
+                var_type: path.into_iter().collect::<VarTypeBuilder>().build(),
+                name,
+                value,
+            }));
+        }
+        success(CatchParameter::Place(leading!(self.expression())))
     }
 
     // ------------------------------------------------------------------------

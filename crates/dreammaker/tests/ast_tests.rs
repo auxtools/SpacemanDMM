@@ -843,6 +843,76 @@ fn for_in_ranges_and_operators_still_need_a_variable() {
 }
 
 #[test]
+fn catch_parameters_are_declarations_or_expressions() {
+    with_code(
+        r#"
+/proc/test(datum/a, list/l)
+    try
+    catch(var/datum/e = 1)
+    try
+    catch(a.n)
+    try
+    catch(a/n)
+    try
+    catch(l[1])
+    try
+    catch((a))
+    try
+    catch(.)
+    try
+    catch(/a)
+    try
+    catch()
+"#,
+        |context, tree| {
+            context.assert_success();
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            let params: Vec<&[CatchParameter]> = code
+                .iter()
+                .map(|statement| match &statement.elem {
+                    Statement::TryCatch { catch_params, .. } => &catch_params[..],
+                    other => panic!("expected try, got {other:?}"),
+                })
+                .collect();
+            match params[0] {
+                [CatchParameter::Var(var)] => {
+                    assert_eq!(var.name.as_str(), "e");
+                    assert_eq!(var.var_type.type_path.to_string(), "/datum");
+                    assert!(var.value.is_some());
+                },
+                other => panic!("expected a declaration, got {other:?}"),
+            }
+            assert!(matches!(
+                params[1],
+                [CatchParameter::Place(Expression::Base { follow, .. })]
+                    if matches!(follow[..], [Spanned { elem: Follow::Field(PropertyAccessKind::Dot, _), .. }])
+            ));
+            assert!(matches!(
+                params[2],
+                [CatchParameter::Place(Expression::BinaryOp {
+                    op: BinaryOp::Div,
+                    ..
+                })]
+            ));
+            assert!(matches!(
+                params[3],
+                [CatchParameter::Place(Expression::Base { follow, .. })]
+                    if matches!(follow[..], [Spanned { elem: Follow::Index(..), .. }])
+            ));
+            for i in 4..7 {
+                assert!(
+                    matches!(params[i], [CatchParameter::Place(Expression::Base { .. })]),
+                    "{:?}",
+                    params[i]
+                );
+            }
+            assert!(params[7].is_empty());
+        },
+    );
+}
+
+#[test]
 fn colon_follows_a_literal() {
     with_code(
         r#"

@@ -2217,15 +2217,18 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
                 }
                 let mut catch_locals = local_vars.clone();
                 for caught in catch_params.iter() {
-                    let Some((var_name, mut type_path)) = caught.as_slice().split_last() else {
-                        continue;
-                    };
-                    match type_path.split_first() {
-                        Some((first, rest)) if *first == ident!("var") => type_path = rest,
-                        _ => {},
+                    match caught {
+                        CatchParameter::Var(var) => self.visit_var(
+                            location,
+                            &var.var_type,
+                            &var.name,
+                            None,
+                            &mut catch_locals,
+                        ),
+                        CatchParameter::Place(place) => {
+                            self.visit_expression(location, place, None, &mut catch_locals);
+                        },
                     }
-                    let var_type: VarType = type_path.iter().map(ToOwned::to_owned).collect();
-                    self.visit_var(location, &var_type, var_name, None, &mut catch_locals);
                 }
                 self.visit_block(catch_block, &mut catch_locals, false);
             },

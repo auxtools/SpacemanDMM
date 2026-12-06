@@ -1628,7 +1628,7 @@ pub enum Statement {
     },
     TryCatch {
         try_block: Block,
-        catch_params: Box<[AbsolutePath]>,
+        catch_params: Box<[CatchParameter]>,
         catch_block: Block,
     },
     Continue(Option<Ident>),
@@ -1664,6 +1664,17 @@ pub struct ForListStatement {
     /// Defaults to 'world'.
     pub in_list: Option<Expression>,
     pub block: Block,
+}
+
+/// A parameter of `catch`, which receives the exception.
+#[derive(Debug, Clone, PartialEq, GetSize)]
+pub enum CatchParameter {
+    /// `var/` and a name, declaring a local variable. DreamMaker ignores a
+    /// value given with `=`.
+    Var(VarStatement),
+    /// Any other expression, such as `e`, `a.b`, `l[1]`, or `/e`. DreamMaker
+    /// refuses expressions it cannot assign to.
+    Place(Expression),
 }
 
 /// The place a `for (... in ...)` loop assigns each item to.

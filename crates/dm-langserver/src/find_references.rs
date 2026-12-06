@@ -384,15 +384,14 @@ impl<'o> WalkProc<'o> {
             } => {
                 self.visit_block(try_block);
                 for caught in catch_params.iter() {
-                    let Some((var_name, mut type_path)) = caught.as_slice().split_last() else {
-                        continue;
-                    };
-                    match type_path.split_first() {
-                        Some((first, rest)) if *first == ident!("var") => type_path = rest,
-                        _ => {},
+                    match caught {
+                        CatchParameter::Var(var) => {
+                            self.visit_var(location, &var.var_type, &var.name, None)
+                        },
+                        CatchParameter::Place(place) => {
+                            self.visit_expression(location, place, None);
+                        },
                     }
-                    let var_type: VarType = type_path.iter().map(ToOwned::to_owned).collect();
-                    self.visit_var(location, &var_type, var_name, None);
                 }
                 self.visit_block(catch_block);
             },
