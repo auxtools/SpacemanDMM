@@ -977,6 +977,30 @@ fn line_breaks_inside_brackets_only_after_the_open_or_before_the_close() {
 }
 
 #[test]
+fn doc_comments_inside_brackets_do_not_end_the_statement() {
+    with_code(
+        r#"
+/proc/test(list/l)
+    l[1
+    /// before the close
+    ] = 2
+    l[
+    /// after the open
+    1] = 3
+    l[1
+    /// one
+    /// two
+    ] = 4
+"#,
+        |context, _| context.assert_success(),
+    );
+    with_code(
+        "/proc/test(list/l)\n    l[1\n    /// doc\n    + 2] = 3\n",
+        |context, _| assert!(!context.errors().is_empty()),
+    );
+}
+
+#[test]
 fn locate_and_input_lists_end_at_a_ternary_colon() {
     with_code(
         r#"
