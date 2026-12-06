@@ -2383,6 +2383,10 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
 
     fn catch_parameter(&mut self) -> Status<CatchParameter> {
         if let Some(()) = self.exact_ident(ident!("var"))? {
+            self.expected("`/`");
+            if *self.peek() != Token![/] {
+                return Err(self.parse_error());
+            }
             let (_, mut path) = require!(self.tree_path(true));
             let Some(name) = path.pop() else {
                 return Err(self.error("`var` must be followed by a name"));

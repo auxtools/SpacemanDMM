@@ -386,7 +386,7 @@ impl<'o> WalkProc<'o> {
                 for caught in catch_params.iter() {
                     match caught {
                         CatchParameter::Var(var) => {
-                            self.visit_var(location, &var.var_type, &var.name, None)
+                            self.visit_var(location, &var.var_type, &var.name, var.value.as_ref())
                         },
                         CatchParameter::Place(place) => {
                             self.visit_expression(location, place, None);

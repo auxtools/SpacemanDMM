@@ -910,6 +910,9 @@ fn catch_parameters_are_declarations_or_expressions() {
             assert!(params[7].is_empty());
         },
     );
+    with_code("/proc/test()\n    try\n    catch(var e)\n", |context, _| {
+        assert!(!context.errors().is_empty())
+    });
 }
 
 #[test]

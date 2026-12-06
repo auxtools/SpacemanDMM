@@ -2222,11 +2222,19 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
                             location,
                             &var.var_type,
                             &var.name,
-                            None,
+                            var.value.as_ref(),
                             &mut catch_locals,
                         ),
                         CatchParameter::Place(place) => {
-                            self.visit_expression(location, place, None, &mut catch_locals);
+                            let place =
+                                self.visit_expression(location, place, None, &mut catch_locals);
+                            if let Some(true) = place.is_impure {
+                                self.env.impure_procs.insert_violator(
+                                    self.proc_ref,
+                                    "Assignment on purity breaking expression",
+                                    location,
+                                );
+                            }
                         },
                     }
                 }
