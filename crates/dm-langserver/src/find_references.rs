@@ -535,7 +535,7 @@ impl<'o> WalkProc<'o> {
         type_hint: Option<TypeRef<'o>>,
     ) -> StaticType<'o> {
         match term {
-            Term::Null => StaticType::None,
+            Term::Null | Term::Omitted => StaticType::None,
             Term::Int(_) => StaticType::None,
             Term::Float(_) => StaticType::None,
             Term::String(_) => StaticType::None,
@@ -589,6 +589,10 @@ impl<'o> WalkProc<'o> {
             Term::NewPrefab { prefab, args } => {
                 let typepath = self.visit_prefab(location, prefab);
                 self.visit_new(location, typepath, args)
+            },
+            Term::SizedList(sizes) => {
+                self.visit_arguments(location, sizes);
+                StaticType::Type(self.objtree.expect("/list"))
             },
             Term::NewMiniExpr { expr, .. } => {
                 let mut current = self.visit_ident(location, &expr.ident);

@@ -2554,7 +2554,7 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
         local_vars: &mut HashMap<Ident, LocalVar<'o>>,
     ) -> Analysis<'o> {
         match term {
-            Term::Null => Analysis::null(),
+            Term::Null | Term::Omitted => Analysis::null(),
             Term::Int(number) => {
                 Analysis::from_value(self.objtree, Constant::from(*number), type_hint)
             },
@@ -2742,6 +2742,10 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
             Term::NewMiniExpr { .. } => {
                 // TODO: evaluate
                 Analysis::empty()
+            },
+            Term::SizedList(sizes) => {
+                self.visit_arguments(location, sizes, local_vars);
+                assumption_set![Assumption::IsType(true, self.objtree.expect("/list"))].into()
             },
 
             Term::List(args) => {

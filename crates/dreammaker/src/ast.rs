@@ -1201,6 +1201,10 @@ pub enum Term {
     // Terms with no recursive contents ---------------------------------------
     /// The literal `null`.
     Null,
+    /// An expression left out where DreamMaker uses `null`: an empty
+    /// argument, as in `f(a, , b)`, or a conditional's missing else arm, as
+    /// in `a ? b :`.
+    Omitted,
     /// An integer literal.
     Int(i32),
     /// A floating-point literal.
@@ -1243,6 +1247,9 @@ pub enum Term {
         /// The list of arguments to pass to the `New()` proc.
         args: Option<Box<[Expression]>>,
     },
+    /// The list a `var/L[n]` declaration creates, with its declared sizes.
+    /// Sizes left empty, as in `var/L[][3]`, are omitted.
+    SizedList(Box<[Expression]>),
     /// A `new /type()` call.
     NewPrefab {
         /// The type to be instantiated.
@@ -1292,14 +1299,19 @@ impl Term {
     pub fn is_static(&self) -> bool {
         matches!(
             self,
-            Term::Null | Term::Int(_) | Term::Float(_) | Term::String(_) | Term::Prefab(_)
+            Term::Null
+                | Term::Omitted
+                | Term::Int(_)
+                | Term::Float(_)
+                | Term::String(_)
+                | Term::Prefab(_)
         )
     }
 
     pub fn is_truthy(&self) -> Option<bool> {
         match self {
             // `null`, `0`, and empty strings are falsey.
-            Term::Null => Some(false),
+            Term::Null | Term::Omitted => Some(false),
             Term::Int(i) => Some(*i != 0),
             Term::Float(i) => Some(*i != 0f32),
             Term::String(s) => Some(!s.is_empty()),
@@ -1308,7 +1320,7 @@ impl Term {
             Term::Prefab(_) => Some(true),
             // `new()` and `list()` return the newly-created reference.
             Term::NewImplicit { .. } => Some(true),
-            Term::NewPrefab { .. } => Some(true),
+            Term::NewPrefab { .. } | Term::SizedList(_) => Some(true),
             Term::NewMiniExpr { .. } => Some(true),
             Term::List(_) | Term::Alist(_) => Some(true),
 
@@ -1557,19 +1569,13 @@ impl VarSuffix {
     }
 
     pub fn into_initializer(self) -> Option<Expression> {
-        // `var/L[10]` is equivalent to `var/list/L = new /list(10)`
-        // `var/L[2][][3]` is equivalent to `var/list/list/list = new /list(2, 3)`
-        let args: Vec<_> = self.list.into_iter().flatten().collect();
-        if args.is_empty() {
+        // `var/L[10]` creates a list of 10 elements, like `new /list(10)`.
+        // `var/L[2][][3]` is like `new /list(2, 3)`.
+        let sizes: Vec<_> = self.list.into_iter().flatten().collect();
+        if sizes.is_empty() {
             None
         } else {
-            Some(Expression::from(Term::NewPrefab {
-                prefab: Box::new(Prefab::from(RelativePath::single(
-                    PathOp::Slash,
-                    ident!("list"),
-                ))),
-                args: Some(args.into_boxed_slice()),
-            }))
+            Some(Expression::from(Term::SizedList(sizes.into_boxed_slice())))
         }
     }
 }

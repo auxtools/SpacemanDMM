@@ -59,3 +59,17 @@ fn alist_has_the_alist_type() {
     .trim();
     check_errors_match(code, &[(2, 19, "undefined proc: \"NoSuchProc\" on /alist")]);
 }
+
+#[test]
+fn return_type_with_a_missing_else_arm() {
+    let code = r##"
+/proc/test(a)
+    set SpacemanDMM_return_type = a ? /mob :
+    return new /mob
+"##
+    .trim();
+    #[rustfmt::skip]
+    check_errors_match(code, &[
+        (2, 45, "missing else arm of conditional operator should be replaced with `null`"),
+    ]);
+}

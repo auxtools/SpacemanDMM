@@ -2578,7 +2578,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                         self.error("missing else arm of conditional operator should be replaced with `null`")
                             .with_severity(Severity::Warning)
                             .register(self.context);
-                        Expression::from(Term::Null)
+                        Expression::from(Term::Omitted)
                     },
                 };
                 // Compose the result.
@@ -3130,7 +3130,6 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         let start = self.location;
 
         let mut arguments = Vec::new();
-        // An empty argument, such as in `f(a, , b)`, is `null`.
         let mut comma_legal = false;
         // Break out of the loop on error rather than returning, so the
         // arguments annotation below is recorded even when an argument
@@ -3146,7 +3145,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                     if comma_legal {
                         comma_legal = false;
                     } else {
-                        arguments.push(Expression::from(Term::Null));
+                        arguments.push(Expression::from(Term::Omitted));
                     }
                     continue;
                 },

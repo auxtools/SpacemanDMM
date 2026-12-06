@@ -835,7 +835,11 @@ impl<'a> ConstantFolder<'a> {
 
     fn term(&mut self, term: &Term, type_hint: Option<&AbsolutePath>) -> Result<Constant, DMError> {
         Ok(match term {
-            Term::Null => Constant::Null(type_hint.cloned()),
+            Term::Null | Term::Omitted => Constant::Null(type_hint.cloned()),
+            Term::SizedList(sizes) => Constant::New {
+                type_: Some(Box::new(Pop::from(AbsolutePath::from("/list")))),
+                args: Some(self.arguments(sizes)?),
+            },
             Term::NewPrefab { prefab, args } => Constant::New {
                 type_: Some(Box::new(self.prefab(prefab)?)),
                 args: match args {

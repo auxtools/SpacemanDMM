@@ -1004,7 +1004,7 @@ fn locate_and_input_lists_end_at_a_ternary_colon() {
 }
 
 #[test]
-fn empty_arguments_are_null() {
+fn empty_arguments_are_omitted_terms() {
     with_code(
         "
 /proc/f(a, b, c)
@@ -1014,6 +1014,7 @@ fn empty_arguments_are_null() {
     f(1, )
     f(,)
     f(1, , )
+    f(null, 2)
 ",
         |context, tree| {
             context.assert_success();
@@ -1027,7 +1028,7 @@ fn empty_arguments_are_null() {
                             .map(|arg| {
                                 matches!(
                                     arg,
-                                    Expression::Base { term, .. } if term.elem == Term::Null
+                                    Expression::Base { term, .. } if term.elem == Term::Omitted
                                 )
                             })
                             .collect(),
@@ -1036,7 +1037,7 @@ fn empty_arguments_are_null() {
                     other => panic!("expected a call, got {other:?}"),
                 }
             };
-            // Whether each argument is `null`: an omitted argument keeps its
+            // Whether each argument is empty: an omitted argument keeps its
             // position.
             assert_eq!(args(0), [false, true, false]);
             assert_eq!(args(1), [true, false]);
@@ -1045,6 +1046,89 @@ fn empty_arguments_are_null() {
             assert_eq!(args(2), [false]);
             assert_eq!(args(3), [true]);
             assert_eq!(args(4), [false, true]);
+            // A written `null` is not an empty argument.
+            assert_eq!(args(5), [false, false]);
+        },
+    );
+}
+
+#[test]
+fn a_missing_else_arm_is_an_omitted_term() {
+    with_code(
+        "
+/proc/test(a)
+    return a ? 1 :
+",
+        |_, tree| {
+            let code = tree
+                .root()
+                .get_proc("test")
+                .unwrap()
+                .get()
+                .code
+                .clone()
+                .unwrap();
+            match &code[0].elem {
+                Statement::Return(Some(Expression::TernaryOp { else_, .. })) => {
+                    assert_eq!(else_.as_term(), Some(&Term::Omitted))
+                },
+                other => panic!("expected a conditional, got {other:?}"),
+            }
+        },
+    );
+}
+
+#[test]
+fn list_sizes_in_declarations_are_their_own_term() {
+    with_code(
+        "
+/datum/var/L[3]
+/proc/test()
+    var/A[2]
+    var/B[2][][3]
+    var/C[]
+    var/D[2] = list(1)
+    var/E = new /list(2)
+",
+        |context, tree| {
+            context.assert_success();
+            let sizes = |value: Option<&Expression>| -> Option<usize> {
+                match value?.as_term()? {
+                    Term::SizedList(sizes) => Some(sizes.len()),
+                    _ => None,
+                }
+            };
+            let code = tree
+                .root()
+                .get_proc("test")
+                .unwrap()
+                .get()
+                .code
+                .clone()
+                .unwrap();
+            let declared = |n: usize| match &code[n].elem {
+                Statement::Var(var) => sizes(var.value.as_ref()),
+                other => panic!("expected a var statement, got {other:?}"),
+            };
+            assert_eq!(declared(0), Some(1));
+            // Sizes left empty are omitted.
+            assert_eq!(declared(1), Some(2));
+            assert_eq!(declared(2), None);
+            // An initializer replaces the sizes.
+            assert_eq!(declared(3), None);
+            assert_eq!(declared(4), None);
+
+            let datum = tree.find("/datum").unwrap();
+            let value = &datum.get().vars["L"].value;
+            assert_eq!(sizes(value.expression.as_ref()), Some(1));
+            // A type's sized list folds as `new /list(3)` does.
+            assert_eq!(
+                value.constant,
+                Some(Constant::New {
+                    type_: Some(Box::new(Pop::from(AbsolutePath::from("/list")))),
+                    args: Some(vec![(Constant::Float(3.0), None)].into()),
+                })
+            );
         },
     );
 }

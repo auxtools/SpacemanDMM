@@ -181,7 +181,7 @@ impl<'o> TypeExprCompiler<'o> {
 
     fn visit_term(&mut self, location: Location, term: &Term) -> Result<TypeExpr<'o>, DMError> {
         match term {
-            Term::Null => Ok(TypeExpr::from(StaticType::None)),
+            Term::Null | Term::Omitted => Ok(TypeExpr::from(StaticType::None)),
 
             Term::Ident(unscoped_name) => {
                 for (i, param) in self.proc.parameters.iter().enumerate() {
