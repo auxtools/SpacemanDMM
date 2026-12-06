@@ -1059,8 +1059,16 @@ fn colon_follows_a_literal_in_a_ternary_else_branch() {
             assert_eq!(follows, 5);
         },
     );
+    for code in ["/proc/test(a)\n    return a ? a ? 1 : \"x\":y : 2\n"] {
+        with_code(code, |context, _| {
+            assert!(!context.errors().is_empty(), "{code}");
+        });
+    }
+}
+
+#[test]
+fn ternary_waits_for_its_colon_through_brackets_and_string_embeds() {
     for code in [
-        "/proc/test(a)\n    return a ? a ? 1 : \"x\":y : 2\n",
         "/proc/test(a, list/l)\n    return a ? l[a ? 1 : \"x\":len] : 2\n",
         "/proc/test(a, list/l)\n    return a ? l[\"x\":len] : 2\n",
         "/proc/test(a)\n    return a ? \"[a ? 1 : \"x\":len]\" : 2\n",
