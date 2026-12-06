@@ -85,10 +85,8 @@ fn names_the_last_definition() {
 ",
         |context, tree| {
             assert_no_errors(&context);
-            assert_eq!(
-                folded(&tree, "two_overrides").as_deref(),
-                Some("/datum/c/baz")
-            );
+            // The second override is last, and no path names it.
+            assert_eq!(folded(&tree, "two_overrides"), None);
             // The declaration takes the place of the type's first `proc`
             // declaration, which here is itself.
             assert_eq!(
@@ -159,6 +157,37 @@ fn verb_without_override_is_an_error() {
                 ["bad proc reference: v1 is a verb with no override on /mob"]
             );
             assert_eq!(folded(&tree, "no_override"), None);
+        },
+    );
+}
+
+#[test]
+fn a_later_override_is_left_unfolded() {
+    with_code(
+        "
+/datum/proc/foo()
+/datum/foo()
+/datum/foo()
+/obj/var/reference = /datum::foo()
+/obj/var/in_list = list(/datum::foo())
+/obj/var/read = /obj::reference
+",
+        |context, tree| {
+            assert_no_errors(&context);
+            let obj = tree.find("/obj").unwrap();
+            for var in ["reference", "in_list", "read"] {
+                let value = obj.get_value(var).unwrap();
+                assert_eq!(value.constant, None, "{var} folded");
+                assert!(value.evaluation_failed, "{var} not marked as failed");
+            }
+            let hints: Vec<_> = context
+                .errors()
+                .iter()
+                .filter(|e| e.severity() == Severity::Hint)
+                .map(|e| e.location().line)
+                .collect();
+            // Only the vars that name the proc report it, not their readers.
+            assert_eq!(hints, [4, 5]);
         },
     );
 }

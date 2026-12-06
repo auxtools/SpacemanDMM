@@ -1096,6 +1096,23 @@ impl<'a> ConstantFolder<'a> {
             )));
         }
 
+        // A path without `proc` or `verb` names a type's first override, so
+        // no path names a later one. DreamMaker's value is a reference to
+        // that override, which no constant represents.
+        let names_declaration = declaration.is_some() && order.last() == Some(&0);
+        let overrides = order
+            .iter()
+            .filter(|&&idx| declaration.is_none() || idx != 0)
+            .count();
+        if !names_declaration && overrides > 1 {
+            return Err(self
+                .error(format!(
+                    "proc reference left unfolded: later override of {name} on {} has no path",
+                    defined_on.get().pretty_path()
+                ))
+                .with_severity(Severity::Hint));
+        }
+
         let mut path_elements: Vec<Ident> = defined_on
             .get()
             .path
@@ -1106,9 +1123,7 @@ impl<'a> ConstantFolder<'a> {
         // The path names the declaration (`/type/proc/name`) only when the
         // declaration is the last definition. Otherwise it names an override
         // (`/type/name`).
-        if order.last() == Some(&0)
-            && let Some(declaration) = declaration
-        {
+        if names_declaration && let Some(declaration) = declaration {
             path_elements.push(declaration.kind.into());
         }
         path_elements.push(proc_ref.name().to_owned().into());
