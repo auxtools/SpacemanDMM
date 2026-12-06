@@ -173,6 +173,11 @@ fn a_failed_constant_is_reported_once_where_it_fails() {
             "/datum/globals/var/X = sqrt(4)\n/var/datum/globals/GLOB = null\n/datum/globals/reader/var/freq = GLOB.X",
             &[(1, sqrt), (3, "non-const variable: X")],
         ),
+        // A built-in const is a value of each object, not a constant.
+        (
+            "/world\n\tview = 7\n/var/world/GW\n/obj/var/c = GW.view",
+            &[(4, "non-const variable: view")],
+        ),
         // Reference cycles and self-references.
         (
             "/datum/c\n\tvar/const/X = Y\n\tvar/const/Y = X",

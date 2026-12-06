@@ -558,7 +558,9 @@ fn constant_ident_lookup(
                                 var.value.location,
                                 format!("non-const-evaluable variable: {ident}"),
                             ));
-                        } else if !decl.var_type.flags.is_const() && must_be_const {
+                        } else if must_be_const
+                            && (!decl.var_type.flags.is_const() || decl.location.is_builtins())
+                        {
                             return Err(DMError::new(
                                 var.value.location,
                                 format!("non-const variable: {ident}"),
