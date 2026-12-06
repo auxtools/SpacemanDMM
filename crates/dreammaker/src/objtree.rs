@@ -166,6 +166,14 @@ pub struct Type {
     pub docs: DocCollection,
     pub id: SymbolId,
     children: BTreeMap<Ident, TypeIndex>,
+    /// Order in which a definition in code first named this type in its
+    /// path, counted across the object tree, or `None` for a built-in type
+    /// no definition names.
+    ///
+    /// Like [`ProcValue::parse_order`], this follows `#include` directives
+    /// and macro expansions. DreamMaker creates a type, built-in or not, when
+    /// a definition first names it, and orders types by that.
+    pub first_named: Option<u32>,
 }
 
 impl Type {
@@ -903,6 +911,7 @@ pub struct ObjectTreeBuilder {
     inner: ObjectTree,
     symbols: SymbolIdSource,
     procs_registered: u32,
+    types_named: u32,
 }
 
 impl Default for ObjectTreeBuilder {
@@ -926,11 +935,13 @@ impl Default for ObjectTreeBuilder {
 
             children: Default::default(),
             parent_path: TypeIndex::end(),
+            first_named: None,
         });
         ObjectTreeBuilder {
             inner: tree,
             symbols,
             procs_registered: 0,
+            types_named: 0,
         }
     }
 }
@@ -1092,13 +1103,21 @@ impl ObjectTreeBuilder {
         child: &Ident,
         len: usize,
     ) -> TypeIndex {
+        let named = (!location.is_builtins()).then_some(self.types_named);
         if let Some(&target) = self.inner[parent].children.get(child) {
             let node = &mut self.inner[target];
             if node.location_specificity > len {
                 node.location_specificity = len;
                 node.location = location;
             }
+            if node.first_named.is_none() && named.is_some() {
+                node.first_named = named;
+                self.types_named += 1;
+            }
             return target;
+        }
+        if named.is_some() {
+            self.types_named += 1;
         }
 
         // time to add a new child
@@ -1116,6 +1135,7 @@ impl ObjectTreeBuilder {
             id: self.symbols.allocate(),
             children: Default::default(),
             parent_path: parent,
+            first_named: named,
         });
         self.inner[parent]
             .children
