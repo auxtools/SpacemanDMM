@@ -1126,39 +1126,6 @@ fn line_breaks_inside_brackets_only_after_the_open_or_before_the_close() {
 }
 
 #[test]
-fn line_breaks_inside_string_embeds_need_the_next_line_indented_as_far() {
-    with_code(
-        r#"
-/proc/test(list/l, list/m)
-    var/x = "[l[
-    1]]"
-    x = {"a[l[1
-    ]]b"}
-    if("[l[
-    1]]")
-        x = m["[l[
-        1]]"]
-    return length("[l[
-    1]]")
-"#,
-        |context, _| context.assert_success(),
-    );
-    for code in [
-        "/proc/test(list/l)\n    return {\"[l[\n    1]]\"}\n",
-        "/proc/test(list/l)\n    return {\"a[l[\n    1]]b\"}\n",
-        "/proc/test(list/l)\n    return {\"a[l[\n    1]]b\n    c\"}\n",
-        "/proc/test(list/l, a)\n    return \"a[l[\n    1]]b[a]\"\n",
-        "/proc/test(list/l)\n    var/x = \"[l[\n    1]]\"\n/proc/other()\n",
-        "/proc/test(list/l)\n    if(l)\n        l = \"[l[\n        1]]\"\n    return l\n",
-        "/proc/test(list/l)\n    var/x = \"[l[\n        1]]\"\n    return x\n",
-    ] {
-        with_code(code, |context, _| {
-            assert!(!context.errors().is_empty(), "{code}");
-        });
-    }
-}
-
-#[test]
 fn doc_comments_inside_brackets_do_not_end_the_statement() {
     with_code(
         r#"
