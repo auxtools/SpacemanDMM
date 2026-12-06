@@ -30,6 +30,15 @@ pub struct IndentProcessor<'ctx, I> {
     brackets: usize,
     /// Whether the last token was `[` or `?[`.
     after_open_bracket: bool,
+    /// Open string embeds (`"...[`), and the brackets open when the outermost
+    /// one began.
+    embeds: usize,
+    brackets_outside_strings: usize,
+    /// A line break inside brackets in a string embed with no brackets open
+    /// outside the string: where the continuation line starts, and its
+    /// indentation. DreamMaker builds it only when the line after the string
+    /// is indented at least as far.
+    string_continuation: Option<(Location, usize)>,
     eof_yielded: bool,
     /// Indices of output tokens waiting for the next source token's location.
     ///
@@ -56,6 +65,9 @@ where
             parentheses: 0,
             brackets: 0,
             after_open_bracket: false,
+            embeds: 0,
+            brackets_outside_strings: 0,
+            string_continuation: None,
             eof_yielded: false,
             unended: Vec::new(),
         }
@@ -162,6 +174,13 @@ where
                 },
             }
 
+            if self.embeds == 0
+                && let Some((at, continued)) = self.string_continuation.take()
+                && new_indents < continued
+            {
+                string_continuation_error(at).register(self.context);
+            }
+
             if indents + 1 == new_indents {
                 // single indent
                 self.push_eol(Token!['{'], doc_comment);
@@ -191,6 +210,8 @@ where
             {
                 // same indent as before
                 self.push_eol(Token![;], doc_comment);
+            } else if self.embeds > 0 && self.brackets_outside_strings == 0 {
+                self.string_continuation = Some((read.start, new_indents));
             }
         }
 
@@ -224,6 +245,15 @@ where
             Token![']'] => {
                 self.brackets = self.brackets.saturating_sub(1);
             },
+            Token::InterpStringBegin(_) => {
+                if self.embeds == 0 {
+                    self.brackets_outside_strings = self.brackets;
+                }
+                self.embeds += 1;
+            },
+            Token::InterpStringEnd(_) => {
+                self.embeds = self.embeds.saturating_sub(1);
+            },
             _ => {},
         }
 
@@ -251,6 +281,11 @@ where
             if let Some(tok) = self.inner.next() {
                 self.real_next(tok);
             } else if !self.eof_yielded {
+                if let Some((at, continued)) = self.string_continuation.take()
+                    && continued > 0
+                {
+                    string_continuation_error(at).register(self.context);
+                }
                 self.unended.clear();
                 self.push(Token![;]);
                 if let Some((_, indents)) = self.current {
@@ -265,4 +300,11 @@ where
             }
         }
     }
+}
+
+fn string_continuation_error(at: Location) -> DMError {
+    DMError::new(
+        at,
+        "line break in a string's embedded expression: the line after the string must be indented at least as far as this line",
+    )
 }
