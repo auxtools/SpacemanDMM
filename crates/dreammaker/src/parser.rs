@@ -1952,7 +1952,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                             let rhs = require!(self.expression());
                             return spanned(require!(self.for_range(
                                 Some(vs.var_type),
-                                vs.name,
+                                ForListVar::Name(vs.name),
                                 value,
                                 rhs
                             )));
@@ -1964,12 +1964,12 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                         rhs,
                     }) => {
                         // for(a = 1 to
-                        let Some(name) = lhs.into_ident() else {
+                        let Some(var) = ForListVar::from_expression(*lhs) else {
                             return Err(self.error("for-list must start with variable"));
                         };
                         require!(self.exact_ident(ident!("to")));
                         let to_rhs = require!(self.expression());
-                        return spanned(require!(self.for_range(None, name, *rhs, to_rhs)));
+                        return spanned(require!(self.for_range(None, var, *rhs, to_rhs)));
                     },
                     Statement::Expr(Expression::BinaryOp {
                         op: BinaryOp::In,
@@ -1985,10 +1985,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                                 lhs,
                                 rhs,
                             } => {
-                                let ForListVar::Name(name) = var else {
-                                    return Err(self.error("for-list must start with variable"));
-                                };
-                                return spanned(require!(self.for_range(None, name, *lhs, *rhs)));
+                                return spanned(require!(self.for_range(None, var, *lhs, *rhs)));
                             },
                             rhs => {
                                 // I love code duplication, don't you?
@@ -2022,11 +2019,8 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 let in_list = if let Some(()) = self.exact(Token![in])? {
                     let value = require!(self.expression());
                     if let Some(()) = self.exact_ident(ident!("to"))? {
-                        let ForListVar::Name(name) = var else {
-                            return Err(self.error("for-list must start with variable"));
-                        };
                         let rhs = require!(self.expression());
-                        return spanned(require!(self.for_range(var_type, name, value, rhs)));
+                        return spanned(require!(self.for_range(var_type, var, value, rhs)));
                     }
                     Some(value)
                 } else {
@@ -2315,7 +2309,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
     fn for_range(
         &mut self,
         var_type: Option<VarType>,
-        name: Ident,
+        var: ForListVar,
         start: Expression,
         end: Expression,
     ) -> Status<Statement> {
@@ -2330,7 +2324,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         // {...}
         success(Statement::ForRange(Box::new(ForRangeStatement {
             var_type,
-            name,
+            var,
             start,
             end,
             step,

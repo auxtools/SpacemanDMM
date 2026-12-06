@@ -2060,15 +2060,7 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
                         }
                     },
                     ForListVar::Place(place) => {
-                        let place =
-                            self.visit_expression(location, place, None, &mut scoped_locals);
-                        if let Some(true) = place.is_impure {
-                            self.env.impure_procs.insert_violator(
-                                self.proc_ref,
-                                "Assignment on purity breaking expression",
-                                location,
-                            );
-                        }
+                        self.visit_loop_place(location, place, &mut scoped_locals);
                     },
                 }
                 let mut state = self.visit_block(block, &mut scoped_locals, false);
@@ -2078,7 +2070,7 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
             Statement::ForRange(for_range) => {
                 let ForRangeStatement {
                     var_type,
-                    name,
+                    var,
                     start,
                     end,
                     step,
@@ -2089,8 +2081,22 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
                 if let Some(step) = step {
                     self.visit_expression(location, step, None, &mut scoped_locals);
                 }
-                if let Some(var_type) = var_type {
-                    self.visit_var(location, var_type, name, Some(start), &mut scoped_locals);
+                match var {
+                    ForListVar::Name(name) => {
+                        if let Some(var_type) = var_type {
+                            self.visit_var(
+                                location,
+                                var_type,
+                                name,
+                                Some(start),
+                                &mut scoped_locals,
+                            );
+                        }
+                    },
+                    ForListVar::Place(place) => {
+                        self.visit_expression(location, start, None, &mut scoped_locals);
+                        self.visit_loop_place(location, place, &mut scoped_locals);
+                    },
                 }
                 let mut state = self.visit_block(block, &mut scoped_locals, false);
                 if let Some(startterm) = start.as_term()
@@ -2330,6 +2336,22 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
             },
         }
         ControlFlow::allfalse()
+    }
+
+    fn visit_loop_place(
+        &mut self,
+        location: Location,
+        place: &'o Expression,
+        local_vars: &mut HashMap<Ident, LocalVar<'o>>,
+    ) {
+        let place = self.visit_expression(location, place, None, local_vars);
+        if let Some(true) = place.is_impure {
+            self.env.impure_procs.insert_violator(
+                self.proc_ref,
+                "Assignment on purity breaking expression",
+                location,
+            );
+        }
     }
 
     fn visit_var_stmt(

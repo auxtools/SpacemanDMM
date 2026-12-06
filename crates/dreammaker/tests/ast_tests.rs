@@ -813,16 +813,82 @@ fn for_in_assigns_to_any_place() {
 }
 
 #[test]
-fn for_in_ranges_and_operators_still_need_a_variable() {
+fn for_ranges_assign_to_any_place() {
     with_code(
         "
 /datum/w
     var/y
-/proc/in_range(datum/w/a)
+    var/datum/w/n
+    var/static/s
+/proc/test(datum/w/a, list/l)
+    for (a.y = 1 to 3)
+        return
     for (a.y in 1 to 3)
         return
-/proc/in_operator(datum/w/a)
+    for (a.n.y in 1 to 3 step 2)
+        return
+    for (a.y as num in 1 to 3)
+        return
+    for (a::s = 1 to 3)
+        return
+    for (l[1] = 1 to 3 step 2)
+        return
+    for (null in 1 to 3)
+        return
+    for (var/x = 1 to 3)
+        return
+    for (x in 1 to 3)
+        return
+",
+        |context, tree| {
+            context.assert_success();
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            let vars: Vec<_> = code
+                .iter()
+                .map(|statement| match &statement.elem {
+                    Statement::ForRange(for_range) => match &for_range.var {
+                        ForListVar::Name(name) => (Some(name.as_str()), for_range.step.is_some()),
+                        ForListVar::Place(Expression::Base { .. }) => {
+                            (None, for_range.step.is_some())
+                        },
+                        other => panic!("expected a place, got {other:?}"),
+                    },
+                    other => panic!("expected ForRange, got {other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                vars,
+                [
+                    (None, false),
+                    (None, false),
+                    (None, true),
+                    (None, false),
+                    (None, false),
+                    (None, true),
+                    (None, false),
+                    (Some("x"), false),
+                    (Some("x"), false),
+                ]
+            );
+        },
+    );
+}
+
+#[test]
+fn for_loop_operators_still_need_a_variable() {
+    with_code(
+        "
+/datum/w
+    var/y
+/proc/in_list(datum/w/a)
     for (a + 1 in list(5))
+        return
+/proc/in_range(datum/w/a)
+    for (a + 1 in 1 to 3)
+        return
+/proc/assigned_range(datum/w/a)
+    for (a + 1 = 1 to 3)
         return
 ",
         |context, _| {
@@ -831,7 +897,7 @@ fn for_in_ranges_and_operators_still_need_a_variable() {
                 .iter()
                 .map(|e| e.description().to_owned())
                 .collect();
-            assert_eq!(errors.len(), 2, "{errors:?}");
+            assert_eq!(errors.len(), 3, "{errors:?}");
             assert!(
                 errors
                     .iter()

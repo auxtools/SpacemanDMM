@@ -325,7 +325,7 @@ impl<'o> WalkProc<'o> {
             Statement::ForRange(for_range) => {
                 let ForRangeStatement {
                     var_type,
-                    name,
+                    var,
                     start,
                     end,
                     step,
@@ -335,8 +335,16 @@ impl<'o> WalkProc<'o> {
                 if let Some(step) = step {
                     self.visit_expression(location, step, None);
                 }
-                if let Some(var_type) = var_type {
-                    self.visit_var(location, var_type, name, Some(start));
+                match var {
+                    ForListVar::Name(name) => {
+                        if let Some(var_type) = var_type {
+                            self.visit_var(location, var_type, name, Some(start));
+                        }
+                    },
+                    ForListVar::Place(place) => {
+                        self.visit_expression(location, start, None);
+                        self.visit_expression(location, place, None);
+                    },
                 }
                 self.visit_block(block);
             },

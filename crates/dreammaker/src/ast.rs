@@ -1683,7 +1683,7 @@ pub enum CatchParameter {
     Place(Expression),
 }
 
-/// The place a `for (... in ...)` loop assigns each item to.
+/// The place a `for` loop assigns each item or counter to.
 #[derive(Debug, Clone, PartialEq, GetSize)]
 pub enum ForListVar {
     /// A variable by name, declared by the loop when `var_type` is set.
@@ -1733,7 +1733,7 @@ pub struct ForKeyValueStatement {
 #[derive(Debug, Clone, PartialEq, GetSize)]
 pub struct ForRangeStatement {
     pub var_type: Option<VarType>,
-    pub name: Ident,
+    pub var: ForListVar,
     pub start: Expression,
     pub end: Expression,
     pub step: Option<Expression>,
