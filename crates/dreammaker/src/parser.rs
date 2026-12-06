@@ -2621,14 +2621,22 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
 
         // Read postfix unary ops and field-access follows
         let mut follow = Vec::new();
+        // DreamMaker reads a `:` after a name (a variable or a field) as a
+        // follow even inside a ternary's first branch. After anything else,
+        // such as a literal, a call or a list index, it ends the branch.
+        let mut after_name = !belongs_to.is_empty() || matches!(term.elem, Term::Null);
         loop {
             self.expected("operator");
             take_match!(self {
                 Token![++] => follow.push(Spanned::new(self.location, Follow::Unary(UnaryOp::PostIncr))),
                 Token![--] => follow.push(Spanned::new(self.location, Follow::Unary(UnaryOp::PostDecr))),
             } else {
-                match self.follow(&mut belongs_to, &mut typepath_base, in_ternary)? {
-                    Some(f) => follow.push(f),
+                let colon_ends_branch = in_ternary && !after_name;
+                match self.follow(&mut belongs_to, &mut typepath_base, in_ternary, colon_ends_branch)? {
+                    Some(f) => {
+                        after_name = matches!(f.elem, Follow::Field(..));
+                        follow.push(f);
+                    },
                     None => break,
                 }
             });
@@ -2991,6 +2999,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         belongs_to: &mut Vec<Ident>,
         typepath_base: &mut Option<RelativePath>,
         in_ternary: bool,
+        colon_ends_branch: bool,
     ) -> Status<Spanned<Follow>> {
         let first_location = self.updated_location();
 
@@ -3004,7 +3013,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         let kind = take_match!(self {
             // TODO: only apply these rules if there is no whitespace around the punctuation
             Token![.] => PropertyAccessKind::Dot,
-            Token![CloseColon] if !belongs_to.is_empty() || !in_ternary => PropertyAccessKind::Colon,
+            Token![CloseColon] if !colon_ends_branch => PropertyAccessKind::Colon,
             Token![?.] => PropertyAccessKind::SafeDot,
             Token![?:] => PropertyAccessKind::SafeColon,
             Token![::] => PropertyAccessKind::Scope,
