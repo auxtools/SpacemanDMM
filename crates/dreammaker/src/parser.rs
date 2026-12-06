@@ -2111,11 +2111,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             self.skip_phantom_semicolons()?;
             require!(self.exact_ident(ident!("catch")));
             let catch_params = if let Some(()) = self.exact(Token!['('])? {
-                require!(self.separated(Token![,], Token![')'], None, |this| {
-                    // TODO: improve upon this cheap approximation
-                    let (_, path) = leading!(this.tree_path(true));
-                    success(AbsolutePath::from_iter(path))
-                }))
+                require!(self.separated(Token![,], Token![')'], None, Self::catch_parameter))
             } else {
                 Vec::new()
             };
@@ -2365,6 +2361,47 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         } else {
             success(Case::Exact(first))
         }
+    }
+
+    fn catch_parameter(&mut self) -> Status<CatchParameter> {
+        if matches!(self.peek(), Token::Ident(ident, _) if *ident == ident!("var")) {
+            let (_, mut path) = require!(self.tree_path(true));
+            if path.len() < 2 {
+                self.expected("`/`");
+                return Err(self.parse_error());
+            }
+            let name = path.pop().unwrap();
+            // DreamMaker refuses an `in` that is not in parentheses there.
+            let value = if let Some(()) = self.exact(Token![=])? {
+                Some(require!(self.expression_ex(Some(Strength::Assign), false)))
+            } else {
+                None
+            };
+            return success(CatchParameter::Var(VarStatement {
+                var_type: path.into_iter().skip(1).collect::<VarTypeBuilder>().build(),
+                name,
+                value,
+            }));
+        }
+        // DreamMaker ignores a separator after a single name: `catch(a.)`.
+        if let Token::Ident(..) = self.peek_n(0).token
+            && matches!(
+                self.peek_n(1).token,
+                Token![.] | Token![:] | Token![CloseColon]
+            )
+            && matches!(self.peek_n(2).token, Token![')'] | Token![,])
+        {
+            let start = self.updated_location();
+            let Token::Ident(name, _) = self.take() else {
+                unreachable!()
+            };
+            self.take();
+            return success(CatchParameter::Place(Expression::Base {
+                term: Box::new(Spanned::new(start, Term::Ident(name))),
+                follow: Box::new([]),
+            }));
+        }
+        success(CatchParameter::Place(leading!(self.expression())))
     }
 
     // ------------------------------------------------------------------------

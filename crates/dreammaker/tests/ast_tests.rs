@@ -843,6 +843,119 @@ fn for_in_ranges_and_operators_still_need_a_variable() {
 }
 
 #[test]
+fn catch_parameters_are_declarations_or_expressions() {
+    with_code(
+        r#"
+/proc/test(datum/a, list/l)
+    try
+    catch(var/datum/e = 1)
+    try
+    catch(a.n)
+    try
+    catch(a/n)
+    try
+    catch(l[1])
+    try
+    catch((a))
+    try
+    catch(.)
+    try
+    catch(/a)
+    try
+    catch()
+"#,
+        |context, tree| {
+            context.assert_success();
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            let params: Vec<&[CatchParameter]> = code
+                .iter()
+                .map(|statement| match &statement.elem {
+                    Statement::TryCatch { catch_params, .. } => &catch_params[..],
+                    other => panic!("expected try, got {other:?}"),
+                })
+                .collect();
+            match params[0] {
+                [CatchParameter::Var(var)] => {
+                    assert_eq!(var.name.as_str(), "e");
+                    assert_eq!(var.var_type.type_path.to_string(), "/datum");
+                    assert!(var.value.is_some());
+                },
+                other => panic!("expected a declaration, got {other:?}"),
+            }
+            assert!(matches!(
+                params[1],
+                [CatchParameter::Place(Expression::Base { follow, .. })]
+                    if matches!(follow[..], [Spanned { elem: Follow::Field(PropertyAccessKind::Dot, _), .. }])
+            ));
+            assert!(matches!(
+                params[2],
+                [CatchParameter::Place(Expression::BinaryOp {
+                    op: BinaryOp::Div,
+                    ..
+                })]
+            ));
+            assert!(matches!(
+                params[3],
+                [CatchParameter::Place(Expression::Base { follow, .. })]
+                    if matches!(follow[..], [Spanned { elem: Follow::Index(..), .. }])
+            ));
+            for i in 4..7 {
+                assert!(
+                    matches!(params[i], [CatchParameter::Place(Expression::Base { .. })]),
+                    "{:?}",
+                    params[i]
+                );
+            }
+            assert!(params[7].is_empty());
+        },
+    );
+    with_code("/proc/test()\n    try\n    catch(var e)\n", |context, _| {
+        assert!(!context.errors().is_empty())
+    });
+    for code in [
+        "/proc/test(list/l)\n    try\n    catch(var/e = 1 in l)\n",
+        "/proc/test(list/l)\n    try\n    catch(var/e = 1 || 2 in l)\n",
+    ] {
+        with_code(code, |context, _| {
+            assert!(!context.errors().is_empty(), "{code}")
+        });
+    }
+    for code in [
+        "/proc/test(a)\n    try\n    catch(a.)\n",
+        "/proc/test(a)\n    try\n    catch(a:)\n",
+    ] {
+        with_code(code, |context, _| context.assert_success());
+    }
+    for code in [
+        "/proc/test(list/l)\n    try\n    catch(var/e = (1 in l))\n",
+        "/proc/test()\n    try\n    catch(var./e)\n",
+        "/proc/test()\n    try\n    catch(var/.e)\n",
+        "/proc/test()\n    try\n    catch(var.:e)\n",
+        "/proc/test()\n    try\n    catch(var./datum/t/e)\n",
+        "/proc/test()\n    try\n    catch(var.e)\n",
+        "/proc/test()\n    try\n    catch(var:e)\n",
+    ] {
+        with_code(code, |context, tree| {
+            assert!(
+                context
+                    .errors()
+                    .iter()
+                    .all(|e| e.severity() != Severity::Error),
+                "{code}"
+            );
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            assert!(matches!(
+                &code[0].elem,
+                Statement::TryCatch { catch_params, .. }
+                    if matches!(&catch_params[..], [CatchParameter::Var(var)] if var.name.as_str() == "e")
+            ));
+        });
+    }
+}
+
+#[test]
 fn colon_follows_a_literal() {
     with_code(
         r#"
