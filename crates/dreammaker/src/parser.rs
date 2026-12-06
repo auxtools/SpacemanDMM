@@ -1953,6 +1953,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                             return spanned(require!(self.for_range(
                                 Some(vs.var_type),
                                 ForListVar::Name(vs.name),
+                                None,
                                 value,
                                 rhs
                             )));
@@ -1969,7 +1970,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                         };
                         require!(self.exact_ident(ident!("to")));
                         let to_rhs = require!(self.expression());
-                        return spanned(require!(self.for_range(None, var, *rhs, to_rhs)));
+                        return spanned(require!(self.for_range(None, var, None, *rhs, to_rhs)));
                     },
                     Statement::Expr(Expression::BinaryOp {
                         op: BinaryOp::In,
@@ -1985,7 +1986,9 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                                 lhs,
                                 rhs,
                             } => {
-                                return spanned(require!(self.for_range(None, var, *lhs, *rhs)));
+                                return spanned(require!(
+                                    self.for_range(None, var, None, *lhs, *rhs)
+                                ));
                             },
                             rhs => {
                                 // I love code duplication, don't you?
@@ -2020,7 +2023,9 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                     let value = require!(self.expression());
                     if let Some(()) = self.exact_ident(ident!("to"))? {
                         let rhs = require!(self.expression());
-                        return spanned(require!(self.for_range(var_type, var, value, rhs)));
+                        return spanned(require!(
+                            self.for_range(var_type, var, input_type, value, rhs)
+                        ));
                     }
                     Some(value)
                 } else {
@@ -2310,6 +2315,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         &mut self,
         var_type: Option<VarType>,
         var: ForListVar,
+        input_type: Option<InputType>,
         start: Expression,
         end: Expression,
     ) -> Status<Statement> {
@@ -2325,6 +2331,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         success(Statement::ForRange(Box::new(ForRangeStatement {
             var_type,
             var,
+            input_type,
             start,
             end,
             step,

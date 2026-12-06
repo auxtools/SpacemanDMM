@@ -876,6 +876,41 @@ fn for_ranges_assign_to_any_place() {
 }
 
 #[test]
+fn for_ranges_keep_their_type_clause() {
+    with_code(
+        "
+/datum/w
+    var/datum/w/n
+/proc/test(datum/w/a)
+    for (a.n as num in 1 to 3)
+        return
+    for (var/datum/w/q as anything in 1 to 3)
+        return
+    for (a.n in 1 to 3)
+        return
+    for (a.n = 1 to 3)
+        return
+",
+        |context, tree| {
+            context.assert_success();
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            let types: Vec<_> = code
+                .iter()
+                .map(|statement| match &statement.elem {
+                    Statement::ForRange(for_range) => for_range.input_type,
+                    other => panic!("expected ForRange, got {other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                types,
+                [Some(InputType::NUM), Some(InputType::ANYTHING), None, None]
+            );
+        },
+    );
+}
+
+#[test]
 fn for_loop_operators_still_need_a_variable() {
     with_code(
         "

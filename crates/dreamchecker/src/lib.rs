@@ -2071,6 +2071,7 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
                 let ForRangeStatement {
                     var_type,
                     var,
+                    input_type: _,
                     start,
                     end,
                     step,

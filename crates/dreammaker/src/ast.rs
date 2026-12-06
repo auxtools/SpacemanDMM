@@ -1734,6 +1734,8 @@ pub struct ForKeyValueStatement {
 pub struct ForRangeStatement {
     pub var_type: Option<VarType>,
     pub var: ForListVar,
+    /// The `as` types written before `in`, as in `for (x as num in 1 to 3)`.
+    pub input_type: Option<InputType>,
     pub start: Expression,
     pub end: Expression,
     pub step: Option<Expression>,

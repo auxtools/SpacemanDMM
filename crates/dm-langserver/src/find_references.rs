@@ -326,6 +326,7 @@ impl<'o> WalkProc<'o> {
                 let ForRangeStatement {
                     var_type,
                     var,
+                    input_type: _,
                     start,
                     end,
                     step,
