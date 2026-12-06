@@ -2949,7 +2949,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             Token::InterpStringBegin(begin) => {
                 let mut parts = Vec::new();
                 loop {
-                    let expr = self.expression()?;
+                    let expr = self.expression_ex(None, in_ternary)?;
                     self.expected("`]`");
                     take_match!(self {
                         Token::InterpStringPart(part) => {
@@ -2975,7 +2975,11 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         success(Spanned::new(start, term))
     }
 
-    fn list_access(&mut self, belongs_to: &mut Vec<Ident>) -> Status<Spanned<Follow>> {
+    fn list_access(
+        &mut self,
+        belongs_to: &mut Vec<Ident>,
+        in_ternary: bool,
+    ) -> Status<Spanned<Follow>> {
         let first_location = self.updated_location();
 
         // follow :: ('[' | '?[') expression ']'
@@ -2986,7 +2990,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         } else return try_another());
 
         belongs_to.clear();
-        let expr = require!(self.expression());
+        let expr = require!(self.expression_ex(None, in_ternary));
         require!(self.exact(Token![']']));
         success(Spanned::new(
             first_location,
@@ -3003,7 +3007,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
     ) -> Status<Spanned<Follow>> {
         let first_location = self.updated_location();
 
-        if let Some(follow) = self.list_access(belongs_to)? {
+        if let Some(follow) = self.list_access(belongs_to, in_ternary)? {
             *typepath_base = None;
             return success(follow);
         }
