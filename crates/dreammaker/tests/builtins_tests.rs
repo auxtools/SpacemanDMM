@@ -155,6 +155,41 @@ fn world_and_client_vars_dreammaker_refuses_to_change_are_constant() {
 }
 
 #[test]
+fn position_vars_are_constant_on_atoms_but_not_on_movables() {
+    with_code("", |_, tree| position_vars_are_constant_in(&tree));
+}
+
+fn position_vars_are_constant_in(tree: &ObjectTree) {
+    let constant = |ty: &str, name: &str| {
+        let decl = tree.find(ty).unwrap().get_var_declaration(name).unwrap();
+        decl.var_type.flags.is_const()
+    };
+    for name in ["loc", "x", "y", "z", "pixloc"] {
+        for ty in ["/atom", "/turf", "/area"] {
+            assert!(constant(ty, name), "{ty}/var/{name}");
+        }
+        for ty in ["/atom/movable", "/obj", "/mob"] {
+            assert!(!constant(ty, name), "{ty}/var/{name}");
+        }
+    }
+    for ty in ["/atom/movable", "/obj", "/mob"] {
+        assert!(constant(ty, "locs"), "{ty}/var/locs");
+    }
+    let movable = tree.find("/atom/movable").unwrap();
+    let atom = tree.find("/atom").unwrap();
+    for name in ["loc", "x", "y", "z", "pixloc"] {
+        let below = movable.get_var_declaration(name).unwrap();
+        let above = atom.get_var_declaration(name).unwrap();
+        assert_eq!(below.var_type.type_path, above.var_type.type_path, "{name}");
+        assert_eq!(
+            below.var_type.flags.is_tmp(),
+            above.var_type.flags.is_tmp(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn constant_builtin_vars_can_still_be_set_on_their_types() {
     with_code(
         r#"

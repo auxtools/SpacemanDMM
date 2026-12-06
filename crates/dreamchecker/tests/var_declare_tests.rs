@@ -63,3 +63,29 @@ fn var_undecl() {
         (6, 5, "undefined var: \"bar\""),
     ]);
 }
+
+#[test]
+fn constant_builtin_vars_raise_no_errors() {
+    let code = r##"
+/world
+    view = 7
+    icon_size = 64
+
+/client
+    bound_x = 4
+
+/obj/thing
+    bound_x = 2
+
+/obj/thing/proc/step()
+    x = 1
+    loc = null
+    src.y = 2
+    var/atom/movable/M = src
+    M.z = 3
+    var/turf/T = loc
+    return T.x + world.view + world.cpu
+"##
+    .trim();
+    check_errors_match(code, &[]);
+}

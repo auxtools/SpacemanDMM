@@ -692,7 +692,7 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         atom/var/icon_state;
         atom/var/invisibility = int!(0);
         atom/var/infra_luminosity = int!(0);
-        atom/var/tmp/atom/loc;  // not editable
+        atom/var/const/tmp/atom/loc;  // not editable, writable on movables
         atom/var/layer = int!(2);
         atom/var/luminosity = int!(0);
         atom/var/maptext;  // all maptext vars not editable, but it's not obvious why
@@ -717,7 +717,7 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         // 516
         atom/var/icon_w = int!(0);
         atom/var/icon_z = int!(0);
-        atom/var/pixloc/pixloc;
+        atom/var/const/pixloc/pixloc;
 
         atom/var/plane = int!(0);
         atom/var/suffix = string!("");
@@ -725,9 +725,9 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         atom/var/matrix/transform;
         atom/var/tmp/list/underlays;  // not editable
         atom/var/tmp/list/verbs;  // not editable
-        atom/var/tmp/x;  // not editable
-        atom/var/tmp/y;  // not editable
-        atom/var/tmp/z;  // not editable
+        atom/var/const/tmp/x;  // not editable, writable on movables
+        atom/var/const/tmp/y;  // not editable, writable on movables
+        atom/var/const/tmp/z;  // not editable, writable on movables
         atom/var/list/filters;
         atom/proc/Click(location, control, params);
         atom/proc/Cross(/*atom/movable*/O);
@@ -759,6 +759,12 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         atom/movable/var/bound_width = int!(32);
         atom/movable/var/bound_height = int!(32);
         atom/movable/var/const/tmp/list/locs;  // not editable
+        // const on /atom, /turf, and /area, but writable on movables
+        atom/movable/var/tmp/atom/loc;
+        atom/movable/var/tmp/x;
+        atom/movable/var/tmp/y;
+        atom/movable/var/tmp/z;
+        atom/movable/var/pixloc/pixloc;  // 516
         atom/movable/var/screen_loc;
         atom/movable/var/glide_size = int!(0);
         atom/movable/var/pixel_step_size = int!(0);
