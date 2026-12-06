@@ -107,6 +107,12 @@ where
         }
 
         let doc_comment = matches!(read.token, Token::DocComment(_));
+        if doc_comment && self.brackets > 0 && self.current_spaces.is_some() {
+            // DreamMaker ignores comments, so inside brackets the first token
+            // after them decides whether the line continues the statement.
+            self.output.push_back(read);
+            return;
+        }
         if !doc_comment {
             for at in self.unended.drain(..) {
                 self.output[at].next_source = Some(read.start);
