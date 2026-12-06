@@ -1286,3 +1286,34 @@ fn a_var_declared_twice_on_one_type_is_an_error() {
         },
     );
 }
+
+#[test]
+fn proc_body_counts_are_reported_through_the_context() {
+    with_code(
+        "
+/proc/parses()
+    return 1
+/proc/fails()
+    return pick(1, , 2)
+",
+        |context, _| {
+            assert_eq!(
+                context.proc_bodies(),
+                ProcBodies {
+                    parsed: 1,
+                    failed: 1
+                }
+            );
+            assert_eq!(
+                context.proc_bodies().to_string(),
+                "parsed 1/2 proc bodies (50%)"
+            );
+            assert!(
+                context
+                    .errors()
+                    .iter()
+                    .any(|error| error.severity() == Severity::Error)
+            );
+        },
+    );
+}

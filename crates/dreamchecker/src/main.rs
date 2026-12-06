@@ -57,6 +57,10 @@ impl DreamCheckerCli {
         let mut parser = dm::Parser::new(&context, pp);
         parser.enable_procs();
         let (fatal_errored, tree) = parser.parse_object_tree_2();
+        let bodies = context.proc_bodies();
+        if bodies.failed > 0 {
+            eprintln!("{bodies}");
+        }
 
         if !self.parse_only && !fatal_errored {
             dreamchecker::run_cli(&context, &tree);

@@ -69,6 +69,27 @@ pub struct Context {
     ///
     /// For interpolated text, only the final segment is recorded.
     token_ends: RefCell<std::collections::BTreeMap<Location, u32>>,
+    /// See [`Context::proc_bodies`].
+    proc_bodies: Cell<ProcBodies>,
+}
+
+/// How many proc bodies the parser has read, and how many of them failed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ProcBodies {
+    pub parsed: u64,
+    /// Bodies with a syntax error, each also registered as an error.
+    pub failed: u64,
+}
+
+impl fmt::Display for ProcBodies {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let total = self.parsed + self.failed;
+        write!(f, "parsed {}/{} proc bodies", self.parsed, total)?;
+        if total > 0 {
+            write!(f, " ({}%)", self.parsed * 100 / total)?;
+        }
+        Ok(())
+    }
 }
 
 impl FileList {
@@ -153,6 +174,21 @@ impl Context {
     /// closing parenthesis.
     pub fn expansions_at_closing_line(&self) -> bool {
         self.expansions_at_closing_line.get()
+    }
+
+    /// Returns how many proc bodies the parser has read with this context.
+    pub fn proc_bodies(&self) -> ProcBodies {
+        self.proc_bodies.get()
+    }
+
+    pub(crate) fn count_proc_body(&self, parsed: bool) {
+        let mut bodies = self.proc_bodies.get();
+        if parsed {
+            bodies.parsed += 1;
+        } else {
+            bodies.failed += 1;
+        }
+        self.proc_bodies.set(bodies);
     }
 
     /// Get the configuration.

@@ -351,8 +351,6 @@ pub struct Parser<'ctx, 'an, 'inp> {
     module_docs: BTreeMap<FileId, Vec<(u32, DocComment)>>,
 
     procs: bool,
-    procs_bad: u64,
-    procs_good: u64,
 
     /// Next source token after the body and after each statement, for debug
     /// lines.
@@ -412,8 +410,6 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             module_docs: Default::default(),
 
             procs: false,
-            procs_bad: 0,
-            procs_good: 0,
 
             in_body: false,
             after_body: None,
@@ -491,16 +487,6 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
     }
 
     fn finalize_object_tree(self) -> ObjectTree {
-        let procs_total = self.procs_good + self.procs_bad;
-        if self.procs_bad > 0 {
-            eprintln!(
-                "parsed {}/{} proc bodies ({}%)",
-                self.procs_good,
-                procs_total,
-                (self.procs_good * 100 / procs_total)
-            );
-        }
-
         self.tree.finish(self.context, self.fatal_errored)
     }
 
@@ -1367,11 +1353,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 operator_lines = std::mem::take(&mut subparser.operator_lines);
                 subparser.require(block)
             };
-            if result.is_ok() {
-                self.procs_good += 1;
-            } else {
-                self.procs_bad += 1;
-            }
+            self.context.count_proc_body(result.is_ok());
             match result {
                 Err(err) => {
                     self.context.register_error(err);
