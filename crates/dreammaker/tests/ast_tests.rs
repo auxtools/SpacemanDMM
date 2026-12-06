@@ -962,6 +962,34 @@ fn colon_follows_a_literal() {
 }
 
 #[test]
+fn colon_after_a_name_follows_it_in_a_ternary_first_branch() {
+    with_code(
+        r#"
+/datum/var/y
+/proc/g()
+/proc/test(a, list/l)
+    return a ? g().y:y : 2
+    return a ? l[1].y:y : 2
+    return a ? null:y : 2
+    return a ? l[g().y:y] : 2
+    return a ? l[l[1].y:y] : 2
+    return a ? "[g().y:y]" : 2
+    return a ? 1 : a ? l[null:y] : 2
+"#,
+        |context, _| context.assert_success(),
+    );
+    for code in [
+        "/proc/g()\n/proc/test(a)\n    return a ? g():y : 2\n",
+        "/proc/test(a, list/l)\n    return a ? l[1]:y : 2\n",
+        "/datum/var/y\n/proc/test(a, datum/b)\n    return a ? b::y:y : 2\n",
+    ] {
+        with_code(code, |context, _| {
+            assert!(!context.errors().is_empty(), "{code}");
+        });
+    }
+}
+
+#[test]
 fn colon_follows_a_literal_in_a_ternary_else_branch() {
     with_code(
         r#"
