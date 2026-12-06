@@ -758,7 +758,7 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         atom/movable/var/bound_y = int!(0);
         atom/movable/var/bound_width = int!(32);
         atom/movable/var/bound_height = int!(32);
-        atom/movable/var/tmp/list/locs;  // not editable
+        atom/movable/var/const/tmp/list/locs;  // not editable
         atom/movable/var/screen_loc;
         atom/movable/var/glide_size = int!(0);
         atom/movable/var/pixel_step_size = int!(0);
@@ -804,48 +804,48 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         world/proc/Topic(T, Addr, Master, Keys);
         var/static/world/world;
         world/var/address;
-        world/var/area/area = path!(/area);
-        world/var/byond_build = int!(DM_BUILD);
-        world/var/byond_version = int!(DM_VERSION);
-        world/var/cache_lifespan = int!(30);
-        world/var/list/atom/contents;
-        world/var/cpu;
+        world/var/const/area/area = path!(/area);
+        world/var/const/byond_build = int!(DM_BUILD);
+        world/var/const/byond_version = int!(DM_VERSION);
+        world/var/const/cache_lifespan = int!(30);
+        world/var/const/list/atom/contents;
+        world/var/const/cpu;
         world/var/executor;
         world/var/fps = int!(10);
         world/var/game_state = int!(0);
-        world/var/host;
+        world/var/const/host;
         world/var/hub;
         world/var/hub_password;
-        world/var/icon_size = int!(32);
+        world/var/const/icon_size = int!(32);
         world/var/internet_address;
         world/var/log;
         world/var/loop_checks = int!(1);
-        world/var/map_cpu;
-        world/var/map_format = int!(0); // TOPDOWN_MAP
+        world/var/const/map_cpu;
+        world/var/const/map_format = int!(0); // TOPDOWN_MAP
         world/var/maxx;
         world/var/maxy;
         world/var/maxz;
         world/var/mob/mob = path!(/mob);
         world/var/name = string!("byond");
         world/var/params;
-        world/var/port;
-        world/var/process;
-        world/var/realtime;
-        world/var/reachable;
+        world/var/const/port;
+        world/var/const/process;
+        world/var/const/realtime;
+        world/var/const/reachable;
         world/var/sleep_offline = int!(0);
         world/var/status;
-        world/var/system_type;
+        world/var/const/system_type;
         world/var/tick_lag = int!(1);
-        world/var/tick_usage;
-        world/var/turf/turf = path!(/turf);
+        world/var/const/tick_usage;
+        world/var/const/turf/turf = path!(/turf);
         world/var/time;
-        world/var/timeofday;
-        world/var/timezone; // 514
-        world/var/url;
+        world/var/const/timeofday;
+        world/var/const/timezone; // 514
+        world/var/const/url;
         world/var/version = int!(0);
-        world/var/view = int!(5);
+        world/var/const/view = int!(5);
         world/var/visibility = int!(1);
-        world/var/movement_mode = int!(0);  // LEGACY_MOVEMENT_MODE
+        world/var/const/movement_mode = int!(0);  // LEGACY_MOVEMENT_MODE
         world/proc/AddCredits(player, credits, note);
         world/proc/ClearMedal(medal, player);
         world/proc/Export(Addr, File, Persist, Clients);
@@ -874,31 +874,31 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         client/proc/New();
         client/proc/Del();
         client/proc/Topic(href, href_list, hsrc);
-        client/var/address;
-        client/var/authenticate;
-        client/var/bounds;
-        client/var/bound_x;
-        client/var/bound_y;
-        client/var/bound_width;
-        client/var/bound_height;
-        client/var/byond_version;
-        client/var/byond_build;
+        client/var/const/address;
+        client/var/const/authenticate;
+        client/var/const/bounds;
+        client/var/const/bound_x;
+        client/var/const/bound_y;
+        client/var/const/bound_width;
+        client/var/const/bound_height;
+        client/var/const/byond_version;
+        client/var/const/byond_build;
         client/var/CGI;
         client/var/ckey;
         client/var/color;
         client/var/command_text;
-        client/var/connection;
+        client/var/const/connection;
         client/var/control_freak = int!(0);
-        client/var/computer_id;
+        client/var/const/computer_id;
         client/var/default_verb_category = string!("Commands");
         client/var/dir = int!(1);  // NORTH
         client/var/edge_limit;
         client/var/eye;
         client/var/fps = int!(0);
-        client/var/gender;
+        client/var/const/gender;
         client/var/glide_size = int!(0);
         client/var/list/images;
-        client/var/inactivity;
+        client/var/const/inactivity;
         client/var/key;
         client/var/lazy_eye;
         client/var/mob/mob;
@@ -917,7 +917,7 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         client/var/statobj;
         client/var/statpanel;
         client/var/tick_lag = int!(0);
-        client/var/timezone; // 514
+        client/var/const/timezone; // 514
         client/var/list/verbs;
         client/var/view;
         client/var/virtual_eye;

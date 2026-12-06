@@ -92,3 +92,103 @@ fn callee_vars_dreammaker_refuses_to_change_are_constant() {
         assert!(!decl.var_type.flags.is_const(), "/callee/var/{name}");
     }
 }
+
+#[test]
+fn world_and_client_vars_dreammaker_refuses_to_change_are_constant() {
+    let tree = ObjectTree::with_builtins();
+    let constant = |ty: &str, name: &str| {
+        let decl = tree.find(ty).unwrap().get_var_declaration(name).unwrap();
+        decl.var_type.flags.is_const()
+    };
+    for name in [
+        "area",
+        "byond_build",
+        "byond_version",
+        "cache_lifespan",
+        "contents",
+        "cpu",
+        "host",
+        "icon_size",
+        "map_cpu",
+        "map_format",
+        "movement_mode",
+        "port",
+        "process",
+        "reachable",
+        "realtime",
+        "system_type",
+        "tick_usage",
+        "timeofday",
+        "timezone",
+        "turf",
+        "url",
+        "view",
+    ] {
+        assert!(constant("/world", name), "/world/var/{name}");
+    }
+    for name in [
+        "address", "fps", "log", "maxx", "name", "status", "tick_lag",
+    ] {
+        assert!(!constant("/world", name), "/world/var/{name}");
+    }
+    for name in [
+        "address",
+        "authenticate",
+        "bound_height",
+        "bound_width",
+        "bound_x",
+        "bound_y",
+        "bounds",
+        "byond_build",
+        "byond_version",
+        "computer_id",
+        "connection",
+        "gender",
+        "inactivity",
+        "timezone",
+    ] {
+        assert!(constant("/client", name), "/client/var/{name}");
+    }
+    for name in ["dir", "eye", "mob", "view", "pixel_x", "statpanel"] {
+        assert!(!constant("/client", name), "/client/var/{name}");
+    }
+}
+
+#[test]
+fn constant_builtin_vars_can_still_be_set_on_their_types() {
+    with_code(
+        r#"
+/world
+    view = 7
+    icon_size = 64
+    cache_lifespan = 0
+    movement_mode = TILE_MOVEMENT_MODE
+    map_format = SIDE_MAP
+    turf = /turf/floor
+    area = /area/space
+/client
+    bounds = "16,16"
+    bound_x = 4
+/turf/floor
+/area/space
+/obj/thing
+    bound_x = 2
+"#,
+        |context, tree| {
+            context.assert_success();
+            let world = tree.find("/world").unwrap();
+            assert_eq!(
+                world.get_value("view").unwrap().constant,
+                Some(dm::constants::Constant::Float(7.0))
+            );
+            assert_eq!(
+                tree.find("/client")
+                    .unwrap()
+                    .get_value("bound_x")
+                    .unwrap()
+                    .constant,
+                Some(dm::constants::Constant::Float(4.0))
+            );
+        },
+    );
+}
