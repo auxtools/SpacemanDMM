@@ -2357,10 +2357,10 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                     vars.push((self.location, var_type.clone().build(), name.clone()));
                 }
 
-                let value = if let Some(()) = self.exact(Token![=])? {
-                    Some(require!(self.expression()))
+                let (value, list_sizes) = if let Some(()) = self.exact(Token![=])? {
+                    (Some(require!(self.expression())), var_suffix.into_sizes())
                 } else {
-                    var_suffix.into_initializer()
+                    (var_suffix.into_initializer(), Default::default())
                 };
                 let (input_types, in_list) = if !in_for {
                     require!(self.input_specifier(false))
@@ -2378,6 +2378,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                     var_type: var_type.build(),
                     name,
                     value,
+                    list_sizes,
                 });
                 if in_for || self.exact(Token![,])?.is_none() {
                     break;
@@ -2667,6 +2668,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 var_type: path.into_iter().skip(1).collect::<VarTypeBuilder>().build(),
                 name,
                 value,
+                list_sizes: Default::default(),
             }));
         }
         // DreamMaker ignores a separator after a single name: `catch(a.)`.

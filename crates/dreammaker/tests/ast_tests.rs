@@ -1613,9 +1613,16 @@ fn list_sizes_in_declarations_are_their_own_term() {
             // Sizes left empty are omitted.
             assert_eq!(declared(1), Some(2));
             assert_eq!(declared(2), None);
-            // An initializer replaces the sizes.
+            // An initializer replaces the sizes, which are kept apart.
             assert_eq!(declared(3), None);
             assert_eq!(declared(4), None);
+            let list_sizes = |n: usize| match &code[n].elem {
+                Statement::Var(var) => var.list_sizes.len(),
+                other => panic!("expected a var statement, got {other:?}"),
+            };
+            assert_eq!(list_sizes(0), 0);
+            assert_eq!(list_sizes(3), 1);
+            assert_eq!(list_sizes(4), 0);
 
             let datum = tree.find("/datum").unwrap();
             let value = &datum.get().vars["L"].value;

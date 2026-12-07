@@ -1568,6 +1568,11 @@ impl VarSuffix {
         self.list.is_empty()
     }
 
+    /// The sizes that were written, leaving out empty ones.
+    pub fn into_sizes(self) -> Box<[Expression]> {
+        self.list.into_iter().flatten().collect()
+    }
+
     pub fn into_initializer(self) -> Option<Expression> {
         // `var/L[10]` creates a list of 10 elements, like `new /list(10)`.
         // `var/L[2][][3]` is like `new /list(2, 3)`.
@@ -1653,6 +1658,11 @@ pub struct VarStatement {
     pub var_type: VarType,
     pub name: Ident,
     pub value: Option<Expression>,
+    /// List sizes written after the name that `value` does not hold. With
+    /// an initializer, as in `var/L[f()] = list(1)`, DreamMaker evaluates
+    /// them after assigning it and discards the list they make. Sizes left
+    /// empty, as in `var/L[][3]`, are omitted.
+    pub list_sizes: Box<[Expression]>,
 }
 
 #[derive(Debug, Clone, PartialEq, GetSize)]

@@ -452,6 +452,9 @@ impl<'o> WalkProc<'o> {
     }
 
     fn visit_var_stmt(&mut self, location: Location, var: &'o VarStatement) {
+        for size in var.list_sizes.iter() {
+            self.visit_expression(location, size, None);
+        }
         self.visit_var(location, &var.var_type, &var.name, var.value.as_ref())
     }
 

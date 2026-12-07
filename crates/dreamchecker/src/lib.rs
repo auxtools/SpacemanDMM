@@ -2375,6 +2375,9 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
         var: &'o VarStatement,
         local_vars: &mut HashMap<Ident, LocalVar<'o>>,
     ) {
+        for size in var.list_sizes.iter() {
+            self.visit_expression(location, size, None, local_vars);
+        }
         self.visit_var(
             location,
             &var.var_type,
