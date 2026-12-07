@@ -991,7 +991,9 @@ impl<'ctx> Lexer<'ctx> {
                     .register(self.context);
                 }
                 backslash = false;
-            } else if ch == b'\n' {
+            } else if ch == b'\n' || (ch == b']' && !self.interp_stack.is_empty()) {
+                // In a string's embedded expression, DreamMaker ends a line
+                // comment at the `]` that closes the embed.
                 self.put_back(Some(ch));
                 break;
             } else if ch == b'\\' {

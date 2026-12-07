@@ -75,6 +75,8 @@ pub struct Context {
     negative_literals: RefCell<std::collections::BTreeSet<Location>>,
     /// Start locations of preprocessor directives.
     directives: RefCell<std::collections::BTreeSet<Location>>,
+    /// See [`Context::directives_read`].
+    directives_read: Cell<usize>,
     /// End lines of multiline tokens, indexed by start location.
     ///
     /// For interpolated text, only the final segment is recorded.
@@ -591,6 +593,12 @@ impl Context {
     /// Records where a preprocessor directive starts.
     pub(crate) fn note_directive(&self, at: Location) {
         self.directives.borrow_mut().insert(at);
+        self.directives_read.set(self.directives_read.get() + 1);
+    }
+
+    /// Returns how many preprocessor directives have been read so far.
+    pub(crate) fn directives_read(&self) -> usize {
+        self.directives_read.get()
     }
 
     /// Returns the first preprocessor directive in `range`.

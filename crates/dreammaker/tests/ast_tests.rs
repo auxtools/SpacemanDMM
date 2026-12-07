@@ -2705,3 +2705,149 @@ fn macro_arguments_take_line_breaks_only_where_dreammaker_joins_them() {
         assert_eq!(has_error(code), expected, "{call}");
     }
 }
+
+#[test]
+fn string_embed_line_breaks_follow_the_line_after_the_string() {
+    // Each case is the statement inside `if(l)`, with `^` and a digit for a
+    // line break and the next line's indentation in tabs, then the lines
+    // after it.
+    fn case(statement: &str, after: &str) -> &'static str {
+        let statement = statement
+            .split('^')
+            .enumerate()
+            .map(|(i, part)| {
+                if i == 0 {
+                    part.to_owned()
+                } else {
+                    let tabs = part[..1].parse().unwrap();
+                    format!("\n{}{}", "\t".repeat(tabs), &part[1..])
+                }
+            })
+            .collect::<String>();
+        Box::leak(
+            format!("#define Q 1\n/proc/test(list/l)\n\tif(l)\n\t\t{statement}\n{after}")
+                .into_boxed_str(),
+        )
+    }
+    let next_inside = "\t\tworld.log << 3\n\treturn 2\n";
+    let next_outside = "\treturn 2\n";
+    let next_proc = "/proc/y()\n\treturn 1\n";
+    let accepted = [
+        (r#"world.log << "[l[^21]]""#, next_inside),
+        (r#"world.log << "[l[1^2]]""#, next_inside),
+        (r#"world.log << "[l[^21]]" + "x""#, next_outside),
+        (r#"world.log << "[l[^21]]"; world.log << 1"#, next_outside),
+        (r#"world.log << "[l[^11]]""#, next_outside),
+        (r#"world.log << "[l[^11]]" // c"#, next_outside),
+        (r#"world.log << "[l[^11]]" /// d"#, next_outside),
+        (r#"world.log << "[l[^11]]""#, next_proc),
+        (r#"world.log << "[l[^11]]""#, ""),
+        (r#"world.log << "[l[^11]]""#, "\n\t\t// c\n\treturn 2\n"),
+        (r#"world.log << "[l[^21]]""#, "#undef Q\n\treturn 2\n"),
+        (r#"world.log << "[max(1,^02)]""#, next_inside),
+        (r#"world.log << length("[l[^21]]")"#, next_outside),
+        (r#"world.log << max(1, "[l[^01]]"^0)"#, next_outside),
+        (r#"world.log << max("[l[^41]]",^32)"#, next_outside),
+        (r#"world.log << l["[l[^21]]"]"#, next_outside),
+        (r#"world.log << "[l["[l[^11]]"]]""#, next_outside),
+        (r#"world.log << "[l[^11]][l[^11]]""#, next_outside),
+        (r#"f("[l[^01]]", 2)"#, next_outside),
+        (r#"f(g("[l[^31]]"), 2)"#, next_outside),
+        (r#"f(g("[l[^11]]"))"#, next_outside),
+        (r#"world.log << ("[l[^01]]" + "a")"#, next_outside),
+        (r#"f(l["[l[^31]]"], 2)"#, next_outside),
+        (r#"world.log << "a[f("[l[^31]]", 2)]b""#, next_outside),
+        (
+            r#"world.log << "a[f("b[g("[l[^01]]", 2)]", 2)]c""#,
+            next_outside,
+        ),
+        (r#"world.log << "[l //c]""#, next_outside),
+        (r#"world.log << "[l //c\^0]""#, next_outside),
+    ];
+    let refused = [
+        (r#"world.log << "[l[^21]]""#, next_outside),
+        (r#"world.log << "[l[^21]]""#, next_proc),
+        (r#"world.log << "[l[^21]]""#, ""),
+        (r#"world.log << "[l[^11]]""#, next_inside),
+        (r#"world.log << "[l[^11]]" + "x""#, next_outside),
+        (r#"world.log << "[l[^11]]""#, "#undef Q\n\treturn 2\n"),
+        (r#"world.log << "[l[^01]]""#, next_outside),
+        (r#"world.log << "[^2l[1]]""#, next_inside),
+        (r#"world.log << "[l[1]^2]""#, next_inside),
+        (r#"world.log << "[l[1] +^21]""#, next_inside),
+        (r#"world.log << length("[^2l[1]]")"#, next_inside),
+        (r#"world.log << length("[l[^11]]")"#, next_outside),
+        (r#"world.log << max(1, "[l[1] +^21]",^32)"#, next_outside),
+        (r#"world.log << "[l[^11]][l[^21]]""#, next_outside),
+        (r#"f(2, "[l[^01]]")"#, next_outside),
+        (r#"if("[l[^11]]") return"#, next_outside),
+    ];
+    for (statement, after) in accepted {
+        let code = case(statement, after);
+        assert!(!has_error(code), "{code}");
+    }
+    for (statement, after) in refused {
+        let code = case(statement, after);
+        assert!(has_error(code), "{code}");
+    }
+}
+
+#[test]
+fn string_embed_line_breaks_in_braces_follow_the_braces() {
+    for (code, expected) in [
+        (
+            "/proc/test(list/l)\n\tif(l) {\n\t\tworld.log << \"[l[\n\t\t1]]\"\n\t}\n",
+            false,
+        ),
+        (
+            "/proc/test(list/l)\n\tif(l) {\n\t\tworld.log << \"[l[\n\t1]]\"\n\t}\n",
+            true,
+        ),
+        (
+            "/proc/test(list/l)\n\tif(l) {\n\t\tworld.log << \"[l[\n\t1]]\" }\n\treturn 2\n",
+            false,
+        ),
+        (
+            "/proc/test(list/l)\n\tif(l) {\n\t\tworld.log << \"[l[\n\t\t1]]\" }\n\treturn 2\n",
+            true,
+        ),
+        (
+            "/proc/test(list/l)\n\tif(l) {\n\t\tworld.log << \"[l[\n\t\t1]]\"; }\n\treturn 2\n",
+            false,
+        ),
+        (
+            "/proc/test(list/l) { world.log << \"[l[\n\t\t1]]\"; return }\n",
+            false,
+        ),
+        (
+            "/proc/test(list/l) { world.log << \"[l[\n1]]\"; return }\n",
+            true,
+        ),
+        (
+            "/proc/test(list/l)\n\tif(l) { world.log << \"[l[\n\t\t1]]\"; return }\n",
+            false,
+        ),
+        (
+            "/proc/test(list/l)\n\tif(l) { world.log << \"[l[\n\t1]]\"; return }\n",
+            true,
+        ),
+        (
+            "/proc/test(list/l)\n\tif(l) { if(l) { world.log << \"[l[\n\t\t\t1]]\"; return }; return 2 }\n",
+            false,
+        ),
+        (
+            "/proc/test(list/l)\n\tif(l) { if(l) { world.log << \"[l[\n\t\t1]]\"; return }; return 2 }\n",
+            true,
+        ),
+        (
+            "/proc/test(list/l) { if(l) { world.log << \"[l[\n\t\t1]]\" } }\n",
+            false,
+        ),
+        (
+            "/proc/test(list/l) { if(l) { world.log << \"[l[\n1]]\" } }\n",
+            true,
+        ),
+    ] {
+        assert_eq!(has_error(code), expected, "{code}");
+    }
+}
