@@ -61,6 +61,8 @@ pub struct Context {
     clamp_integer_literals: Cell<bool>,
     /// See [`Context::set_expansions_at_closing_line`].
     expansions_at_closing_line: Cell<bool>,
+    /// See [`Context::set_pre_516_builtins`].
+    pre_516_builtins: Cell<bool>,
     /// See [`Context::first_macro_start`].
     macro_starts: RefCell<std::collections::BTreeSet<Location>>,
     /// See [`Context::is_expansion`].
@@ -176,6 +178,23 @@ impl Context {
     /// closing parenthesis.
     pub fn expansions_at_closing_line(&self) -> bool {
         self.expansions_at_closing_line.get()
+    }
+
+    /// Sets whether the parser declares only built-ins from before BYOND 516.1648.
+    ///
+    /// Builds before 516.1648 do not declare `/alist`, `/callee`, `/pixloc`, or
+    /// `/vector` (so source code may define them as ordinary types), omit the
+    /// `icon_w`, `icon_z`, and `pixloc` variables, and lack the global procs added
+    /// in BYOND 516 such as `lerp()`. Disabled by default, which registers the
+    /// BYOND 516 built-in set.
+    pub fn set_pre_516_builtins(&self, enabled: bool) {
+        self.pre_516_builtins.set(enabled);
+    }
+
+    /// Returns whether the parser declares only built-ins from before BYOND
+    /// 516.1648.
+    pub fn pre_516_builtins(&self) -> bool {
+        self.pre_516_builtins.get()
     }
 
     /// Returns how many proc bodies the parser has read with this context.

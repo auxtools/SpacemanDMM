@@ -229,8 +229,9 @@ pub fn default_defines(defines: &mut DefineMap) {
     }
 }
 
-/// Register BYOND builtins into the specified object tree.
-pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
+/// Registers BYOND built-ins into the given object tree, omitting those added
+/// in BYOND 516 when [`Context::pre_516_builtins`] is enabled.
+pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
     fn path(path: &'static [&'static str]) -> Constant {
         Constant::Prefab(Box::new(super::constants::Pop {
             path: path.iter().copied().map(Ident::from_static).collect(),
@@ -598,12 +599,6 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         proc/winshow(player, window, show=1);
         proc/CRASH(message);  // kind of special, but let's pretend
 
-        proc/values_cut_over(Alist, Max, inclusive=0);
-        proc/values_cut_under(Alist, Max, inclusive=0);
-        proc/values_dot(A, B);
-        proc/values_product(Alist);
-        proc/values_sum(Alist);
-
         // database builtin procs
         proc/_dm_db_new_query();
         proc/_dm_db_execute(db_query, sql_query, db_connection, cursor_handler, unknown);
@@ -658,24 +653,6 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         list/proc/Swap(Index1, Index2);
         list/var/len;
 
-        // 516
-        alist;
-        alist/var/const/type;
-        alist/var/const/parent_type;
-        alist/var/const/list/vars;
-        alist/var/tag;
-        alist/proc/operator[]();
-        alist/proc/Add(Item1, Item2/*,...*/);
-        alist/proc/Copy(Start=1, End=0);
-        alist/proc/Cut(Start=1, End=0);
-        alist/proc/Find(Elem, Start=1, End=0);
-        alist/proc/Insert(Index, Item1, Item2/*,...*/);
-        alist/proc/Join(Glue, Start=1, End=0);
-        alist/proc/Remove(Item1, Item2/*,...*/);
-        alist/proc/Splice(Start=1, End=0, Item1, Item2/*,...*/);
-        alist/proc/Swap(Index1, Index2);
-        alist/var/len;
-
         atom/parent_type = path!(/datum);
         atom/var/alpha = int!(255);
         atom/var/tmp/appearance;  // not editable
@@ -713,11 +690,6 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         atom/var/pixel_y = int!(0);
         atom/var/pixel_w = int!(0);
         atom/var/pixel_z = int!(0);
-
-        // 516
-        atom/var/icon_w = int!(0);
-        atom/var/icon_z = int!(0);
-        atom/var/const/pixloc/pixloc;
 
         atom/var/plane = int!(0);
         atom/var/suffix = string!("");
@@ -764,7 +736,6 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         atom/movable/var/tmp/x;
         atom/movable/var/tmp/y;
         atom/movable/var/tmp/z;
-        atom/movable/var/pixloc/pixloc;  // 516
         atom/movable/var/screen_loc;
         atom/movable/var/glide_size = int!(0);
         atom/movable/var/pixel_step_size = int!(0);
@@ -979,10 +950,6 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         sound/var/len = int!(0);
         sound/proc/RscFile();
 
-        // 516
-        sound/var/tmp/atom/atom;
-        sound/var/transform;
-
         sound/New(file, repeat, wait, channel, volume);
 
         icon;
@@ -1087,10 +1054,6 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         image/var/pixel_y = int!(0);
         image/var/pixel_w = int!(0);
         image/var/pixel_z = int!(0);
-
-        // 516
-        image/var/icon_w = int!(0);
-        image/var/icon_z = int!(0);
 
         image/var/plane = int!(-32767);
         image/var/render_source;
@@ -1268,7 +1231,6 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         proc/refcount(Object);
         proc/trimtext(Text);
         proc/trunc(A);
-        proc/bound_pixloc(Atom, Dir);
 
         client/proc/RenderIcon(object);
 
@@ -1282,8 +1244,47 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder) {
         list/proc/RemoveAll(Item1/*, ...*/);
 
         world/proc/Tick();
+    };
 
-        // 516
+    if context.pre_516_builtins() {
+        return;
+    }
+
+    dreammaker_macros::builtins_table! {
+        alist;
+        alist/var/const/type;
+        alist/var/const/parent_type;
+        alist/var/const/list/vars;
+        alist/var/tag;
+        alist/proc/operator[]();
+        alist/proc/Add(Item1, Item2/*,...*/);
+        alist/proc/Copy(Start=1, End=0);
+        alist/proc/Cut(Start=1, End=0);
+        alist/proc/Find(Elem, Start=1, End=0);
+        alist/proc/Insert(Index, Item1, Item2/*,...*/);
+        alist/proc/Join(Glue, Start=1, End=0);
+        alist/proc/Remove(Item1, Item2/*,...*/);
+        alist/proc/Splice(Start=1, End=0, Item1, Item2/*,...*/);
+        alist/proc/Swap(Index1, Index2);
+        alist/var/len;
+
+        atom/var/icon_w = int!(0);
+        atom/var/icon_z = int!(0);
+        atom/var/const/pixloc/pixloc;
+        atom/movable/var/pixloc/pixloc;
+
+        image/var/icon_w = int!(0);
+        image/var/icon_z = int!(0);
+
+        sound/var/tmp/atom/atom;
+        sound/var/transform;
+
+        proc/values_cut_over(Alist, Max, inclusive=0);
+        proc/values_cut_under(Alist, Max, inclusive=0);
+        proc/values_dot(A, B);
+        proc/values_product(Alist);
+        proc/values_sum(Alist);
+        proc/bound_pixloc(Atom, Dir);
         proc/lerp(A, B, factor);
         proc/sign(A);
         proc/astype(Val, Type);

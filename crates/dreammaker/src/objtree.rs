@@ -963,7 +963,12 @@ impl ObjectTreeBuilder {
     }
 
     pub fn register_builtins(&mut self) {
-        super::builtins::register_builtins(self);
+        super::builtins::register_builtins(self, &Context::default());
+    }
+
+    /// Registers the built-ins for the BYOND build configured in `context`.
+    pub fn register_builtins_for(&mut self, context: &Context) {
+        super::builtins::register_builtins(self, context);
     }
 
     // ------------------------------------------------------------------------
@@ -986,14 +991,13 @@ impl ObjectTreeBuilder {
     fn assign_parent_types(&mut self, context: &Context) {
         for (path, &type_idx) in self.inner.by_path.iter() {
             let mut location = self.inner[type_idx].location;
+            let built_in_516 = || !context.pre_516_builtins();
             let idx = if path == "/datum"
                 || path == "/list"
-                || path == "/alist"
                 || path == "/savefile"
                 || path == "/world"
-                || path == "/vector"
-                || path == "/pixloc"
-                || path == "/callee"
+                || (matches!(path.as_str(), "/alist" | "/vector" | "/pixloc" | "/callee")
+                    && built_in_516())
             {
                 // These types have no parent and cannot have one added. In the official compiler:
                 // - setting list or savefile/parent_type is denied with the same error as setting something's parent type to them;

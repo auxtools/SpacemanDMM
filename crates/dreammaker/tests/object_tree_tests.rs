@@ -5,7 +5,16 @@ use dm::preprocessor::Preprocessor;
 use dm::{Context, Parser};
 
 fn parse(code: &'static str) -> (Context, ObjectTree) {
+    parse_with(Context::default(), code)
+}
+
+fn parse_pre_516(code: &'static str) -> (Context, ObjectTree) {
     let context = Context::default();
+    context.set_pre_516_builtins(true);
+    parse_with(context, code)
+}
+
+fn parse_with(context: Context, code: &'static str) -> (Context, ObjectTree) {
     let pp = Preprocessor::from_buffer(&context, "test.dm".into(), code.trim());
     let mut parser = Parser::new(&context, pp);
     parser.enable_procs();
@@ -264,4 +273,47 @@ fn declarations_that_do_not_repeat_a_parent_types_are_allowed() {
 ",
     );
     assert_eq!(errors(&context), Vec::<String>::new());
+}
+
+#[test]
+fn builds_before_516_have_none_of_its_built_ins() {
+    let code = "
+/proc/lerp(a, b, t)
+    return a
+/alist/var/static/v0 = 0
+/atom/movable/var/pixloc
+";
+    let (context, tree) = parse_pre_516(code);
+    assert_eq!(errors(&context), Vec::<String>::new());
+    assert_eq!(parent(&tree, "/alist"), "/datum");
+    for (ty, var) in [
+        ("/atom", "pixloc"),
+        ("/atom", "icon_w"),
+        ("/image", "icon_z"),
+        ("/sound", "atom"),
+        ("/sound", "transform"),
+    ] {
+        assert!(
+            tree.expect(ty).get_var_declaration(var).is_none(),
+            "{ty}/{var}"
+        );
+    }
+    assert!(
+        !tree
+            .expect("/atom/movable")
+            .get_var_declaration("pixloc")
+            .unwrap()
+            .location
+            .is_builtins()
+    );
+    for path in ["/callee", "/pixloc", "/vector"] {
+        assert!(tree.find(path).is_none(), "{path}");
+    }
+    for name in ["sign", "astype", "bound_pixloc", "values_sum", "vector"] {
+        assert!(tree.root().get_proc(name).is_none(), "{name}");
+    }
+
+    let (context, tree) = parse(code);
+    assert_eq!(errors(&context), ["1: duplicate definition of proc/lerp"]);
+    assert!(tree.expect("/alist").parent_type().unwrap().is_root());
 }
