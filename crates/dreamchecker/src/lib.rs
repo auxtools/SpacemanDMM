@@ -1425,12 +1425,15 @@ pub fn check_var_defs(objtree: &ObjectTree, context: &Context) {
                     if typevar.value.location.is_builtins() {
                         continue;
                     }
-                    DMError::new(
-                        mydecl.location,
-                        format!("{path} redeclares var {varname:?}"),
-                    )
-                    .with_note(decl.location, format!("declared on {} here", parent.path))
-                    .register(context);
+                    // The parser reports redeclarations of vars declared in code.
+                    if decl.location.is_builtins() {
+                        DMError::new(
+                            mydecl.location,
+                            format!("{path} redeclares var {varname:?}"),
+                        )
+                        .with_note(decl.location, format!("declared on {} here", parent.path))
+                        .register(context);
+                    }
                 }
 
                 if decl.var_type.flags.is_final() {

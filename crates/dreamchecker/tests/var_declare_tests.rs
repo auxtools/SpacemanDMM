@@ -12,7 +12,7 @@ fn var_redec() {
     .trim();
     #[rustfmt::skip]
     check_errors_match(code, &[
-        (5, 5, "/mob/subtype redeclares var \"foo\""),
+        (5, 5, "duplicate definition of var/foo"),
     ]);
 }
 
@@ -88,4 +88,17 @@ fn constant_builtin_vars_raise_no_errors() {
 "##
     .trim();
     check_errors_match(code, &[]);
+}
+
+#[test]
+fn var_redec_builtin() {
+    let code = r##"
+/obj/subtype
+    var/name
+"##
+    .trim();
+    #[rustfmt::skip]
+    check_errors_match(code, &[
+        (2, 5, "/obj/subtype redeclares var \"name\""),
+    ]);
 }

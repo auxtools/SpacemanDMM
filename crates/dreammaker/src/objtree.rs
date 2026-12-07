@@ -976,6 +976,7 @@ impl ObjectTreeBuilder {
     pub(crate) fn finish(mut self, context: &Context, parser_fatal_errored: bool) -> ObjectTree {
         self.assign_parent_types(context);
         self.break_parent_type_cycles(context);
+        self.report_inherited_duplicates(context);
         if !parser_fatal_errored {
             super::constants::evaluate_all(context, &mut self.inner);
         }
@@ -1120,6 +1121,67 @@ impl ObjectTreeBuilder {
             self.inner[ty].parent_type = default;
             if self.inner[ty].parent_path == default {
                 self.inner.redirected_parent_types.retain(|&t| t != ty);
+            }
+        }
+    }
+
+    /// Reports variables and procs declared in source on a type when an inherited
+    /// parent type already declares the same name.
+    ///
+    /// Matches DreamMaker's inheritance duplicate checks, except that built-in
+    /// variables on parent types are not reported (consistent with built-in
+    /// variable redeclarations on the same type). Global declarations on the root
+    /// type are excluded.
+    fn report_inherited_duplicates(&self, context: &Context) {
+        let tree = &self.inner;
+        let nearest_parent = |ty: &Type, declares: &dyn Fn(&Type) -> Option<Location>| {
+            let mut at = ty.parent_type;
+            while at.index() != 0 && at.index() < tree.types.len() {
+                if let Some(location) = declares(&tree[at]) {
+                    return Some(location);
+                }
+                at = tree[at].parent_type;
+            }
+            None
+        };
+        for ty in tree.types.iter().skip(1) {
+            for (name, var) in ty.vars.iter() {
+                let Some(declaration) = &var.declaration else {
+                    continue;
+                };
+                if declaration.location.is_builtins() {
+                    continue;
+                }
+                let previous = nearest_parent(ty, &|parent| {
+                    Some(parent.vars.get(name)?.declaration.as_ref()?.location)
+                });
+                if let Some(previous) = previous.filter(|at| !at.is_builtins()) {
+                    DMError::new(
+                        declaration.location,
+                        format!("duplicate definition of var/{name}"),
+                    )
+                    .with_note(previous, "previous definition")
+                    .register(context);
+                }
+            }
+            for (name, proc) in ty.procs.iter() {
+                let Some(declaration) = &proc.declaration else {
+                    continue;
+                };
+                if declaration.location.is_builtins() {
+                    continue;
+                }
+                let previous = nearest_parent(ty, &|parent| {
+                    Some(parent.procs.get(name)?.declaration.as_ref()?.location)
+                });
+                if let Some(previous) = previous {
+                    DMError::new(
+                        declaration.location,
+                        format!("duplicate definition of {}/{name}", declaration.kind),
+                    )
+                    .with_note(previous, "previous definition")
+                    .register(context);
+                }
             }
         }
     }

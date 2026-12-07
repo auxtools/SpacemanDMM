@@ -1762,9 +1762,8 @@ fn a_var_declared_twice_on_one_type_is_an_error() {
                     format!("{}:{}: {} {notes:?}", at.line, at.column, e.description())
                 })
                 .collect();
-            // Line numbers are relative to the trimmed input. Subtype overrides,
-            // subtype redeclarations (which DreamChecker reports), and a single
-            // redeclaration of a built-in are allowed.
+            // Line numbers are relative to the trimmed input. Subtype overrides
+            // and a single redeclaration of a built-in are allowed.
             assert_eq!(
                 duplicates,
                 [
@@ -1772,6 +1771,7 @@ fn a_var_declared_twice_on_one_type_is_an_error() {
                     "10:1: duplicate definition of var/w [9]",
                     "12:1: duplicate definition of var/k [11]",
                     "14:1: duplicate definition of var/eye [13]",
+                    "8:1: duplicate definition of var/v [5]",
                 ]
             );
         },

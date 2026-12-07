@@ -142,3 +142,126 @@ fn parent_type_on_list_and_savefile_is_refused() {
         ]
     );
 }
+
+fn sorted_errors(context: &Context) -> Vec<String> {
+    let mut errors = errors(context);
+    errors.sort_by_key(|e| e.split(':').next().unwrap().parse::<u32>().unwrap());
+    errors
+}
+
+fn notes(context: &Context, description: &str) -> Vec<String> {
+    let errors = context.errors();
+    let error = errors
+        .iter()
+        .find(|e| e.description() == description)
+        .unwrap();
+    error
+        .notes()
+        .iter()
+        .map(|n| {
+            let at = n.location();
+            let place = if at.is_builtins() {
+                "builtins".to_owned()
+            } else {
+                at.line.to_string()
+            };
+            format!("{place}: {}", n.description())
+        })
+        .collect()
+}
+
+#[test]
+fn declarations_repeated_from_a_parent_type_are_errors() {
+    let (context, _) = parse(
+        "
+/datum/a/b/var/early
+/datum/a/var/early
+/datum/a/var/late
+/datum/a/b/c/var/late
+/datum/a/proc/p()
+/datum/a/b/proc/p()
+/datum/a/b/verb/q()
+/datum/a/proc/q()
+/datum/a/var/static/s
+/datum/a/b/var/s
+/zz/var/r
+/datum/var/r
+/datum/y/var/t
+/datum/x
+    parent_type = /datum/y
+    var/t
+",
+    );
+    assert_eq!(
+        sorted_errors(&context),
+        [
+            "1: duplicate definition of var/early",
+            "4: duplicate definition of var/late",
+            "6: duplicate definition of proc/p",
+            "7: duplicate definition of verb/q",
+            "10: duplicate definition of var/s",
+            "11: duplicate definition of var/r",
+            "16: duplicate definition of var/t",
+        ]
+    );
+    assert_eq!(
+        notes(&context, "duplicate definition of var/early"),
+        ["2: previous definition"]
+    );
+    assert_eq!(
+        notes(&context, "duplicate definition of verb/q"),
+        ["8: previous definition"]
+    );
+}
+
+#[test]
+fn a_proc_declared_again_below_a_built_in_proc_is_an_error() {
+    let (context, _) = parse(
+        "
+/datum/zd/proc/Read()
+/obj/verb/Click()
+",
+    );
+    assert_eq!(
+        sorted_errors(&context),
+        [
+            "1: duplicate definition of proc/Read",
+            "2: duplicate definition of verb/Click",
+        ]
+    );
+    assert_eq!(
+        notes(&context, "duplicate definition of proc/Read"),
+        ["builtins: previous definition"]
+    );
+}
+
+#[test]
+fn declarations_that_do_not_repeat_a_parent_types_are_allowed() {
+    let (context, _) = parse(
+        "
+/datum/a/var/v
+/datum/b/var/v
+/obj/var/m
+/mob/var/m
+/datum/a/var/n
+/datum/a/c/proc/n()
+/var/g
+/datum/var/g
+/proc/h()
+/datum/proc/h()
+/client/var/c
+/datum/var/c
+/datum/y
+/datum/q/var/u
+/datum/q/x
+    parent_type = /datum/y
+    var/u
+/datum/proc/Click()
+/atom/var/step_x
+/obj/zz/var/name
+/datum/a/proc/o()
+/datum/a/c/o()
+",
+    );
+    assert_eq!(errors(&context), Vec::<String>::new());
+}
