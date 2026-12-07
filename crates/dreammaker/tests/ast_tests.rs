@@ -1816,3 +1816,112 @@ fn proc_body_counts_are_reported_through_the_context() {
         },
     );
 }
+
+fn diagnostics_with(setup: impl FnOnce(&Context), code: &'static str) -> (Vec<String>, ObjectTree) {
+    let context = Context::default();
+    setup(&context);
+    let path = std::path::PathBuf::from(r"test.dm");
+    let pp = Preprocessor::from_buffer(&context, path, code.trim());
+    let mut parser = Parser::new(&context, pp);
+    parser.enable_procs();
+    let tree = parser.parse_object_tree();
+    let diagnostics = context
+        .errors()
+        .iter()
+        .map(|e| {
+            format!(
+                "{}:{} {:?} {}",
+                e.location().line,
+                e.location().column,
+                e.severity(),
+                e.description()
+            )
+        })
+        .collect();
+    (diagnostics, tree)
+}
+
+const EMPTY_PARENS: &str = "
+/proc/f(a)
+/proc/accepted(a, list/l)
+    f(())
+    f(1, ())
+    new /datum(())
+    call(/proc/f)(())
+    .(())
+    CRASH(())
+    l[()] = 1
+    a = list(())
+    a = l[()]
+    a = \"[()]\"
+    a = a ? () : 1
+    a = a ? 1 : ()
+    return ()
+/proc/refused(a, list/l)
+    var/x = ()
+    a = 1 + ()
+    a = ()
+    if (()) return
+    f(a = ())
+    a = list(\"k\" = ())
+    a = ().y
+    a = -()
+    a = (())
+";
+
+#[test]
+fn empty_parentheses_are_missing_expressions() {
+    let (diagnostics, _) = diagnostics_with(|_| {}, EMPTY_PARENS);
+    let refused: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.ends_with("Error missing expression"))
+        .collect();
+    assert_eq!(refused.len(), 22, "{diagnostics:#?}");
+    assert_eq!(diagnostics.len(), 22, "{diagnostics:#?}");
+}
+
+#[test]
+fn empty_parentheses_before_516_1682_are_omitted_where_dreammaker_allowed_them() {
+    let (diagnostics, tree) = diagnostics_with(|c| c.set_pre_1682_empty_parens(true), EMPTY_PARENS);
+    let warnings = diagnostics
+        .iter()
+        .filter(|d| d.contains(" Warning "))
+        .count();
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.contains(" Error "))
+        .map(|d| {
+            d.split(' ')
+                .next()
+                .unwrap()
+                .split(':')
+                .next()
+                .unwrap()
+                .parse::<u32>()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(warnings, 13, "{diagnostics:#?}");
+    assert_eq!(
+        errors,
+        [17, 18, 19, 20, 21, 22, 23, 24, 25],
+        "{diagnostics:#?}"
+    );
+
+    let code = tree
+        .root()
+        .get_proc("accepted")
+        .unwrap()
+        .get()
+        .code
+        .clone()
+        .unwrap();
+    assert_eq!(code.last().unwrap().elem, Statement::Return(None));
+    match &code[0].elem {
+        Statement::Expr(Expression::Base { term, .. }) => match &term.elem {
+            Term::Call(_, args) => assert_eq!(args[0].as_term(), Some(&Term::Omitted)),
+            other => panic!("expected a call, got {other:?}"),
+        },
+        other => panic!("expected a call, got {other:?}"),
+    }
+}

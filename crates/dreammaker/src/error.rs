@@ -65,6 +65,8 @@ pub struct Context {
     pre_516_builtins: Cell<bool>,
     /// See [`Context::set_pre_1685_type_defaults`].
     pre_1685_type_defaults: Cell<bool>,
+    /// See [`Context::set_pre_1682_empty_parens`].
+    pre_1682_empty_parens: Cell<bool>,
     /// See [`Context::first_macro_start`].
     macro_starts: RefCell<std::collections::BTreeSet<Location>>,
     /// See [`Context::is_expansion`].
@@ -163,6 +165,21 @@ impl Context {
     /// Returns whether pre-515.1644 integer-literal clamping is enabled.
     pub fn clamp_integer_literals(&self) -> bool {
         self.clamp_integer_literals.get()
+    }
+
+    /// Enables or disables BYOND's pre-516.1682 reading of `()`.
+    ///
+    /// When enabled, `()` written as a whole argument, list index, string
+    /// embed, conditional branch, or `return` value stands for an omitted
+    /// expression, and is an error elsewhere. When disabled, `()` is always
+    /// an error. Disabled by default.
+    pub fn set_pre_1682_empty_parens(&self, enabled: bool) {
+        self.pre_1682_empty_parens.set(enabled);
+    }
+
+    /// Returns whether pre-516.1682 `()` omissions are enabled.
+    pub fn pre_1682_empty_parens(&self) -> bool {
+        self.pre_1682_empty_parens.get()
     }
 
     /// Sets whether multiline macro call expansions are located at the

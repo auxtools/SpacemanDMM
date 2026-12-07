@@ -116,7 +116,9 @@ impl Context {
     {
         let mut parser = Parser::new_direct(self, iter);
         parser.location = location;
-        Ok(require!(parser.expression()))
+        let expression = parser.expression();
+        parser.report_empty_parens();
+        parser.require(expression)
     }
 }
 
@@ -363,6 +365,8 @@ pub struct Parser<'ctx, 'an, 'inp> {
     /// Multiline end locations and operator lines collected so far.
     end_lines: Vec<(Location, u32)>,
     operator_lines: Vec<(Location, u32)>,
+    /// Locations of `()` not yet found in a place that allows them.
+    empty_parens: Vec<Location>,
 }
 
 impl<'ctx, 'an, 'inp> HasLocation for Parser<'ctx, 'an, 'inp> {
@@ -418,6 +422,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             last_taken_line: 0,
             end_lines: Vec::new(),
             operator_lines: Vec::new(),
+            empty_parens: Vec::new(),
         }
     }
 
@@ -483,6 +488,36 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             e.add_note(loc, "constant evaluation will be skipped");
             self.fatal_errored = true;
             self.context.register_error(e);
+        }
+        self.report_empty_parens();
+    }
+
+    /// Reports each `()` that is not a whole expression in a place where
+    /// BYOND before 516.1682 reads it as an omitted expression.
+    fn report_empty_parens(&mut self) {
+        for location in std::mem::take(&mut self.empty_parens) {
+            DMError::new(location, "missing expression").register(self.context);
+        }
+    }
+
+    /// Accepts `expr` when it is a whole `()` in a place where BYOND before
+    /// 516.1682 reads it as an omitted expression.
+    fn allow_empty_parens(&mut self, expr: &Expression) {
+        let Expression::Base { term, follow } = expr else {
+            return;
+        };
+        if follow.is_empty()
+            && term.elem == Term::Omitted
+            && let Some(at) = self.empty_parens.iter().position(|&at| at == term.location)
+        {
+            self.empty_parens.remove(at);
+            DMError::new(
+                term.location,
+                "`()` is accepted as an omitted expression only before BYOND 516.1682",
+            )
+            .with_severity(Severity::Warning)
+            .with_errortype("empty_parens")
+            .register(self.context);
         }
     }
 
@@ -1348,6 +1383,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 subparser.after_body = after_body;
                 subparser.in_body = true;
                 let block = subparser.block();
+                subparser.report_empty_parens();
                 next_lines = std::mem::take(&mut subparser.next_lines);
                 end_lines = std::mem::take(&mut subparser.end_lines);
                 operator_lines = std::mem::take(&mut subparser.operator_lines);
@@ -2286,12 +2322,21 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             // statement :: 'return' ';'
             // statement :: 'return' expression ';'
             let expression = self.expression()?;
+            if let Some(expression) = &expression {
+                self.allow_empty_parens(expression);
+            }
+            let expression = expression.filter(|e| {
+                !matches!(e, Expression::Base { term, follow } if follow.is_empty() && term.elem == Term::Omitted)
+            });
             success(Statement::Return(expression))
         } else if let Some(()) = self.exact_ident(ident!("CRASH"))? {
             // statement :: 'CRASH' '(' ')'
             // statement :: 'CRASH' '(' expression ')'
             require!(self.exact(Token!['(']));
             let expression = self.expression()?;
+            if let Some(expression) = &expression {
+                self.allow_empty_parens(expression);
+            }
             require!(self.exact(Token![')']));
             success(Statement::Crash(expression))
         } else if let Some(()) = self.exact_ident(ident!("throw"))? {
@@ -2582,6 +2627,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             }
         } else if prev_op.strength == Strength::Conditional {
             // This is essentially a special associativity category.
+            self.allow_empty_parens(&rhs);
             let mut result = rhs;
             while let Some(lhs) = bits.pop() {
                 // Ensure that the next thing we see is a ':' by now.
@@ -2595,7 +2641,10 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 let else_ = match self
                     .expression_ex(Some(Strength::Conditional), in_ternary || !bits.is_empty())?
                 {
-                    Some(else_) => else_,
+                    Some(else_) => {
+                        self.allow_empty_parens(&else_);
+                        else_
+                    },
                     None => {
                         self.error("missing else arm of conditional operator should be replaced with `null`")
                             .with_severity(Severity::Warning)
@@ -2979,10 +3028,11 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             // term :: '(' expression ')'
             Token!['('] => {
                 if let Some(()) = self.exact(Token![')'])? {
-                    self.error("`()` should be replaced with `null`")
-                        .with_severity(Severity::Warning)
-                        .register(self.context);
-                    Term::Null
+                    match self.context.pre_1682_empty_parens() {
+                        true => self.empty_parens.push(start),
+                        false => DMError::new(start, "missing expression").register(self.context),
+                    }
+                    Term::Omitted
                 } else {
                     let expr = require!(self.expression());
                     require!(self.exact(Token![')']));
@@ -2994,6 +3044,9 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 let mut parts = Vec::new();
                 loop {
                     let expr = self.expression_ex(None, in_ternary)?;
+                    if let Some(expr) = &expr {
+                        self.allow_empty_parens(expr);
+                    }
                     self.expected("`]`");
                     take_match!(self {
                         Token::InterpStringPart(part) => {
@@ -3035,6 +3088,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
 
         belongs_to.clear();
         let expr = require!(self.expression_ex(None, in_ternary));
+        self.allow_empty_parens(&expr);
         require!(self.exact(Token![']']));
         success(Spanned::new(
             first_location,
@@ -3195,6 +3249,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             self.annotate(arg_start, || Annotation::ProcArgument(arguments.len()));
             match self.require(result) {
                 Ok(expr) => {
+                    self.allow_empty_parens(&expr);
                     arguments.push(expr);
                     comma_legal = true;
                 },
