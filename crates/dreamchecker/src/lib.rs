@@ -2320,17 +2320,31 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
                 }
                 // This quite ugly but DM doesn't let you do for (var/k, var/v)
                 // only the type of the key is taken into account
-                if let Some(var_type) = var_type {
-                    self.visit_var(location, var_type, key, None, &mut scoped_locals);
+                match key {
+                    ForListVar::Name(key) => {
+                        if let Some(var_type) = var_type {
+                            self.visit_var(location, var_type, key, None, &mut scoped_locals);
+                        }
+                    },
+                    ForListVar::Place(place) => {
+                        self.visit_loop_place(location, place, &mut scoped_locals);
+                    },
                 }
-                // the "v" in a DM for (var/k, v) statement is essentially typeless.
-                // There is currently no way to change that.
-                let var_type_value = VarType {
-                    flags: VarTypeFlags::default(),
-                    type_path: AbsolutePath::default(),
-                    input_type: InputType::default(),
-                };
-                self.visit_var(location, &var_type_value, value, None, &mut scoped_locals);
+                match value {
+                    // the "v" in a DM for (var/k, v) statement is essentially typeless.
+                    // There is currently no way to change that.
+                    ForListVar::Name(value) => {
+                        let var_type_value = VarType {
+                            flags: VarTypeFlags::default(),
+                            type_path: AbsolutePath::default(),
+                            input_type: InputType::default(),
+                        };
+                        self.visit_var(location, &var_type_value, value, None, &mut scoped_locals);
+                    },
+                    ForListVar::Place(place) => {
+                        self.visit_loop_place(location, place, &mut scoped_locals);
+                    },
+                }
                 let mut state = self.visit_block(block, &mut scoped_locals, false);
                 state.end_loop();
                 return state;

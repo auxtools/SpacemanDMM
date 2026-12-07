@@ -1899,18 +1899,20 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                             // Just... throws an error and pulls some type info if it's there
                             let (var_type, key) = match init {
                                 Some(Statement::Var(var_statement)) => match var_statement.value {
-                                    None => (Some(var_statement.var_type), var_statement.name),
+                                    None => (
+                                        Some(var_statement.var_type),
+                                        ForListVar::Name(var_statement.name),
+                                    ),
                                     _ => return Err(self.error("cannot assign a value to key in a for(key, value) statement")),
                                 },
-                                Some(Statement::Expr(expr)) => match expr.into_ident() {
-                                    Some(name) => (None, name),
+                                Some(Statement::Expr(expr)) => match self.loop_variable(expr) {
+                                    Some(key) => (None, key),
                                     _ => return Err(self.error("for-list must start with variable")),
                                 },
                                 _ => return Err(self.error("for-list must start with variable")),
                             };
                             // Value is the lhs of for(k, [v in x])
-                            // It should also pass only if it's an ident
-                            let Some(value) = lhs.into_ident() else {
+                            let Some(value) = self.loop_variable(*lhs) else {
                                 return Err(self.error(
                                     "value must be a variable in a for (key, value) statement",
                                 ));

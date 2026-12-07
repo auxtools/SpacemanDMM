@@ -394,6 +394,88 @@ fn for_key_value_with_as() {
 }
 
 #[test]
+fn for_key_value_assigns_to_any_place() {
+    with_code(
+        "
+/datum/w
+    var/y
+    var/datum/w/n
+    var/static/s
+/proc/test(datum/w/a, list/l, b)
+    for (l[1], b in l)
+        return
+    for (b, l[1] in l)
+        return
+    for (a.y, a.n.y in l)
+        return
+    for (a::s, null in l)
+        return
+    for (var/k, a.y in l)
+        return
+    for (b, k in l)
+        return
+",
+        |context, tree| {
+            context.assert_success();
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            let name = |var: &ForListVar| match var {
+                ForListVar::Name(name) => Some(name.as_str().to_owned()),
+                ForListVar::Place(Expression::Base { .. }) => None,
+                other => panic!("expected a place, got {other:?}"),
+            };
+            let vars: Vec<_> = code
+                .iter()
+                .map(|statement| match &statement.elem {
+                    Statement::ForKeyValue(kv) => (name(&kv.key), name(&kv.value)),
+                    other => panic!("expected ForKeyValue, got {other:?}"),
+                })
+                .collect();
+            let named = |n: &str| Some(n.to_owned());
+            assert_eq!(
+                vars,
+                [
+                    (None, named("b")),
+                    (named("b"), None),
+                    (None, None),
+                    (None, None),
+                    (named("k"), None),
+                    (named("b"), named("k")),
+                ]
+            );
+        },
+    );
+}
+
+#[test]
+fn for_key_value_operators_still_need_a_variable() {
+    with_code(
+        "
+/proc/key(a, b, list/l)
+    for (a + 1, b in l)
+        return
+/proc/value(a, b, list/l)
+    for (a, b + 1 in l)
+        return
+",
+        |context, _| {
+            let errors: Vec<_> = context
+                .errors()
+                .iter()
+                .map(|e| e.description().to_owned())
+                .collect();
+            assert_eq!(
+                errors,
+                [
+                    "for-list must start with variable",
+                    "value must be a variable in a for (key, value) statement",
+                ]
+            );
+        },
+    );
+}
+
+#[test]
 fn for_with_an_empty_first_part() {
     // An empty initial clause before a semicolon is discarded.
     with_code(

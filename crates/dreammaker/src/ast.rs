@@ -1760,9 +1760,9 @@ fn is_literal_variable(expr: &Expression, expanded: &impl Fn(Location) -> bool) 
 #[derive(Debug, Clone, PartialEq, GetSize)]
 pub struct ForKeyValueStatement {
     pub var_type: Option<VarType>,
-    pub key: Ident,
+    pub key: ForListVar,
     pub key_input_type: Option<InputType>,
-    pub value: Ident,
+    pub value: ForListVar,
     /// Defaults to 'world'.
     pub in_list: Option<Expression>,
     pub block: Block,
