@@ -1089,9 +1089,36 @@ fn for_loop_operators_still_need_a_variable() {
     );
 }
 
+fn catch_parameters(code: &'static str) -> Vec<Box<[Expression]>> {
+    let mut params = vec![];
+    with_code(code, |context, tree| {
+        context.assert_success();
+        let proc = tree.root().get_proc("test").unwrap();
+        for statement in proc.get().code.as_ref().unwrap().iter() {
+            if let Statement::TryCatch { catch_params, .. } = &statement.elem {
+                params.push(catch_params.clone());
+            }
+        }
+    });
+    params
+}
+
+fn catch_var(expr: &Expression) -> Option<&CatchVar> {
+    match expr {
+        Expression::Base { term, .. } => match &term.elem {
+            Term::CatchVar(var) => Some(var),
+            Term::Expr(inner) => catch_var(inner),
+            Term::List(args) | Term::Call(_, args) => args.iter().find_map(catch_var),
+            _ => None,
+        },
+        Expression::AssignOp { lhs, .. } => catch_var(lhs),
+        _ => None,
+    }
+}
+
 #[test]
-fn catch_parameters_are_declarations_or_expressions() {
-    with_code(
+fn catch_parameters_are_expressions() {
+    let params = catch_parameters(
         r#"
 /proc/test(datum/a, list/l)
     try
@@ -1111,94 +1138,145 @@ fn catch_parameters_are_declarations_or_expressions() {
     try
     catch()
 "#,
-        |context, tree| {
-            context.assert_success();
-            let proc = tree.root().get_proc("test").unwrap();
-            let code = proc.get().code.as_ref().unwrap();
-            let params: Vec<&[CatchParameter]> = code
-                .iter()
-                .map(|statement| match &statement.elem {
-                    Statement::TryCatch { catch_params, .. } => &catch_params[..],
-                    other => panic!("expected try, got {other:?}"),
-                })
-                .collect();
-            match params[0] {
-                [CatchParameter::Var(var)] => {
-                    assert_eq!(var.name.as_str(), "e");
-                    assert_eq!(var.var_type.type_path.to_string(), "/datum");
-                    assert!(var.value.is_some());
-                },
-                other => panic!("expected a declaration, got {other:?}"),
-            }
-            assert!(matches!(
-                params[1],
-                [CatchParameter::Place(Expression::Base { follow, .. })]
-                    if matches!(follow[..], [Spanned { elem: Follow::Field(PropertyAccessKind::Dot, _), .. }])
-            ));
-            assert!(matches!(
-                params[2],
-                [CatchParameter::Place(Expression::BinaryOp {
-                    op: BinaryOp::Div,
-                    ..
-                })]
-            ));
-            assert!(matches!(
-                params[3],
-                [CatchParameter::Place(Expression::Base { follow, .. })]
-                    if matches!(follow[..], [Spanned { elem: Follow::Index(..), .. }])
-            ));
-            for i in 4..7 {
-                assert!(
-                    matches!(params[i], [CatchParameter::Place(Expression::Base { .. })]),
-                    "{:?}",
-                    params[i]
-                );
-            }
-            assert!(params[7].is_empty());
-        },
     );
-    with_code("/proc/test()\n    try\n    catch(var e)\n", |context, _| {
-        assert!(!context.errors().is_empty())
-    });
-    for code in [
-        "/proc/test(list/l)\n    try\n    catch(var/e = 1 in l)\n",
-        "/proc/test(list/l)\n    try\n    catch(var/e = 1 || 2 in l)\n",
-    ] {
-        with_code(code, |context, _| {
-            assert!(!context.errors().is_empty(), "{code}")
-        });
+    let var = catch_var(&params[0][0]).unwrap();
+    assert_eq!(var.name.as_str(), "e");
+    assert_eq!(var.var_type.type_path.to_string(), "/datum");
+    assert!(matches!(params[0][0], Expression::AssignOp { .. }));
+    assert!(matches!(
+        &params[1][..],
+        [Expression::Base { follow, .. }]
+            if matches!(follow[..], [Spanned { elem: Follow::Field(PropertyAccessKind::Dot, _), .. }])
+    ));
+    assert!(matches!(
+        &params[2][..],
+        [Expression::BinaryOp {
+            op: BinaryOp::Div,
+            ..
+        }]
+    ));
+    assert!(matches!(
+        &params[3][..],
+        [Expression::Base { follow, .. }]
+            if matches!(follow[..], [Spanned { elem: Follow::Index(..), .. }])
+    ));
+    for i in 4..7 {
+        assert!(
+            matches!(&params[i][..], [Expression::Base { .. }]),
+            "{:?}",
+            params[i]
+        );
     }
-    for code in [
-        "/proc/test(a)\n    try\n    catch(a.)\n",
-        "/proc/test(a)\n    try\n    catch(a:)\n",
+    assert!(params[7].is_empty());
+}
+
+#[test]
+fn catch_parameters_declare_variables_anywhere() {
+    let params = catch_parameters(
+        r#"
+/proc/test()
+    try
+    catch((var/e))
+    try
+    catch(-(var/e))
+    try
+    catch(list((var/e)))
+    try
+    catch((var/e) = 1)
+    try
+    catch(var/e.)
+    try
+    catch(var/list/e[3])
+    try
+    catch(var/e[])
+    try
+    catch(var.e)
+    try
+    catch(var:e)
+    try
+    catch(var/static/e)
+"#,
+    );
+    let vars: Vec<&CatchVar> = params.iter().map(|p| catch_var(&p[0]).unwrap()).collect();
+    assert!(vars.iter().all(|var| var.name.as_str() == "e"));
+    assert!(vars[4].then_dot && !vars[0].then_dot);
+    assert_eq!(vars[5].sizes.len(), 1);
+    assert!(matches!(vars[6].sizes[..], [None]));
+    assert!(vars[9].var_type.flags.is_static());
+}
+
+#[test]
+fn catch_parameters_follow_dreammakers_separators() {
+    let params = catch_parameters(
+        r#"
+/proc/test(datum/a, b)
+    try
+    catch(a.)
+    try
+    catch(a:)
+    try
+    catch(a.n.)
+    try
+    catch(a.n:)
+    try
+    catch(a.n..)
+    try
+    catch(b;)
+    try
+    catch(b;;)
+    try
+    catch(;)
+    try
+    catch(var/e;)
+"#,
+    );
+    let follows = |i: usize| match &params[i][0] {
+        Expression::Base { follow, .. } => follow
+            .iter()
+            .map(|f| f.elem.nameof().unwrap_or("?").to_owned())
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert!(follows(0).is_empty() && follows(1).is_empty());
+    assert_eq!(follows(2), ["n"]);
+    assert_eq!(follows(3), ["n"]);
+    assert_eq!(follows(4), ["n", "."]);
+    assert_eq!(params[5].len(), 1);
+    assert_eq!(params[6].len(), 1);
+    assert!(params[7].is_empty());
+    assert!(catch_var(&params[8][0]).is_some());
+}
+
+#[test]
+fn catch_parameters_refuse_what_dreammaker_refuses() {
+    for param in [
+        "var .e",
+        "var. e",
+        "var: e",
+        "var/ e",
+        "var / e",
+        "var/datum /e",
+        "var/e:",
+        "var/e/",
+        "var/e/ = 1",
+        "a;b",
+        "var.datum.e",
+        "var.datum.t.e",
+        "var.datum:e",
     ] {
-        with_code(code, |context, _| context.assert_success());
+        let code: &'static str = Box::leak(
+            format!("/datum/t\n/proc/test(a, b)\n    try\n    catch({param})\n").into_boxed_str(),
+        );
+        assert!(has_error(code), "{param}");
     }
+    // A definition after the proc does not count, nor does a mention.
     for code in [
-        "/proc/test(list/l)\n    try\n    catch(var/e = (1 in l))\n",
-        "/proc/test()\n    try\n    catch(var./e)\n",
-        "/proc/test()\n    try\n    catch(var/.e)\n",
-        "/proc/test()\n    try\n    catch(var.:e)\n",
-        "/proc/test()\n    try\n    catch(var./datum/t/e)\n",
-        "/proc/test()\n    try\n    catch(var.e)\n",
-        "/proc/test()\n    try\n    catch(var:e)\n",
+        "/proc/test()\n    try\n    catch(var.datum.e)\n/datum/t\n",
+        "/proc/y(obj/o)\n/proc/test()\n    var/obj/o\n    try\n    catch(var.obj.e)\n",
+        "/datum/t\n/proc/test()\n    try\n    catch(var.datum)\n",
+        "/datum/t\n/proc/test()\n    try\n    catch(var:datum.e)\n",
     ] {
-        with_code(code, |context, tree| {
-            assert!(
-                context
-                    .errors()
-                    .iter()
-                    .all(|e| e.severity() != Severity::Error),
-                "{code}"
-            );
-            let proc = tree.root().get_proc("test").unwrap();
-            let code = proc.get().code.as_ref().unwrap();
-            assert!(matches!(
-                &code[0].elem,
-                Statement::TryCatch { catch_params, .. }
-                    if matches!(&catch_params[..], [CatchParameter::Var(var)] if var.name.as_str() == "e")
-            ));
-        });
+        assert!(!has_error(code), "{code}");
     }
 }
 

@@ -228,6 +228,11 @@ impl Reads<'_> {
     fn term(&mut self, term: &Term) {
         match term {
             Term::Expr(expression) => self.expression(expression),
+            Term::CatchVar(var) => {
+                for size in var.sizes.iter().flatten() {
+                    self.expression(size);
+                }
+            },
             Term::Prefab(prefab) => self.prefab(prefab),
             Term::InterpString(_, parts) => {
                 for (expression, _) in parts.iter() {

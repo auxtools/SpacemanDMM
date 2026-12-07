@@ -2226,26 +2226,14 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
                     .register(self.context);
                 }
                 let mut catch_locals = local_vars.clone();
-                for caught in catch_params.iter() {
-                    match caught {
-                        CatchParameter::Var(var) => self.visit_var(
+                for place in catch_params.iter() {
+                    let place = self.visit_expression(location, place, None, &mut catch_locals);
+                    if let Some(true) = place.is_impure {
+                        self.env.impure_procs.insert_violator(
+                            self.proc_ref,
+                            "Assignment on purity breaking expression",
                             location,
-                            &var.var_type,
-                            &var.name,
-                            var.value.as_ref(),
-                            &mut catch_locals,
-                        ),
-                        CatchParameter::Place(place) => {
-                            let place =
-                                self.visit_expression(location, place, None, &mut catch_locals);
-                            if let Some(true) = place.is_impure {
-                                self.env.impure_procs.insert_violator(
-                                    self.proc_ref,
-                                    "Assignment on purity breaking expression",
-                                    location,
-                                );
-                            }
-                        },
+                        );
                     }
                 }
                 self.visit_block(catch_block, &mut catch_locals, false);
@@ -2620,6 +2608,13 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
                 type_hint,
             ),
             Term::As(_) => assumption_set![Assumption::IsNum(true)].into(),
+            Term::CatchVar(var) => {
+                for size in var.sizes.iter().flatten() {
+                    self.visit_expression(location, size, None, local_vars);
+                }
+                self.visit_var(location, &var.var_type, &var.name, None, local_vars);
+                Analysis::empty()
+            },
 
             Term::Ident(unscoped_name) => {
                 if let Some(var) = local_vars.get(unscoped_name) {

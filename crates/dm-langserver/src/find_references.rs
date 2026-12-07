@@ -392,15 +392,8 @@ impl<'o> WalkProc<'o> {
                 catch_block,
             } => {
                 self.visit_block(try_block);
-                for caught in catch_params.iter() {
-                    match caught {
-                        CatchParameter::Var(var) => {
-                            self.visit_var(location, &var.var_type, &var.name, var.value.as_ref())
-                        },
-                        CatchParameter::Place(place) => {
-                            self.visit_expression(location, place, None);
-                        },
-                    }
+                for place in catch_params.iter() {
+                    self.visit_expression(location, place, None);
                 }
                 self.visit_block(catch_block);
             },
@@ -562,6 +555,13 @@ impl<'o> WalkProc<'o> {
             Term::String(_) => StaticType::None,
             Term::Resource(_) => StaticType::None,
             Term::As(_) => StaticType::None,
+            Term::CatchVar(var) => {
+                for size in var.sizes.iter().flatten() {
+                    self.visit_expression(location, size, None);
+                }
+                self.visit_var(location, &var.var_type, &var.name, None);
+                StaticType::None
+            },
 
             Term::Expr(expr) => self.visit_expression(location, expr, type_hint),
             Term::Prefab(prefab) => {

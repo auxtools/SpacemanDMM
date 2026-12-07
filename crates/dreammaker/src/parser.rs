@@ -372,6 +372,12 @@ pub struct Parser<'ctx, 'an, 'inp> {
     /// lines.
     in_body: bool,
     after_body: Option<Location>,
+    /// Whether a `catch` parameter is being read, where a `var/`
+    /// declaration can stand for a term.
+    in_catch_parameter: bool,
+    /// The root types a definition named before the proc body being read,
+    /// such as `datum` after `/datum/t`. See `catch_var`.
+    named_root_types: Vec<Ident>,
     next_lines: Vec<(Location, u32)>,
     /// Start location and end line of the last token consumed.
     last_taken: Location,
@@ -431,6 +437,8 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
 
             in_body: false,
             after_body: None,
+            in_catch_parameter: false,
+            named_root_types: Vec::new(),
             next_lines: Vec::new(),
             last_taken: Location::UNKNOWN,
             last_taken_line: 0,
@@ -1396,6 +1404,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 }
                 subparser.after_body = after_body;
                 subparser.in_body = true;
+                subparser.named_root_types = self.tree.named_root_types();
                 let block = subparser.block();
                 subparser.report_empty_parens();
                 next_lines = std::mem::take(&mut subparser.next_lines);
@@ -1559,7 +1568,8 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         // `in view(7)` or `in list("a", "b")` or ...
         let in_list;
         if let Some(()) = self.exact(Token![in])? {
-            in_list = Some(require!(self.expression_ex(None, in_ternary)));
+            let strength = self.in_list_strength();
+            in_list = Some(require!(self.expression_ex(strength, in_ternary)));
             // in case it is out of order
             if let Some(()) = self.exact_ident(ident!("as"))? {
                 self.error("`as` clause should precede `in` clause, and is being ignored")
@@ -2229,7 +2239,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             self.skip_phantom_semicolons()?;
             require!(self.exact_ident(ident!("catch")));
             let catch_params = if let Some(()) = self.exact(Token!['('])? {
-                require!(self.separated(Token![,], Token![')'], None, Self::catch_parameter))
+                require!(self.catch_parameters())
             } else {
                 Vec::new()
             };
@@ -2773,46 +2783,104 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         }
     }
 
-    fn catch_parameter(&mut self) -> Status<CatchParameter> {
-        if matches!(self.peek(), Token::Ident(ident, _) if *ident == ident!("var")) {
-            let (_, mut path) = require!(self.tree_path(true));
-            if path.len() < 2 {
-                self.expected("`/`");
+    /// Reads `catch` parameters after the `(`, through the `)`. DreamMaker
+    /// ignores `;` before the `)`, as in `catch(e;)` and `catch(;)`.
+    fn catch_parameters(&mut self) -> Status<Vec<Expression>> {
+        let mut params = Vec::new();
+        loop {
+            while let Some(()) = self.exact(Token![;])? {}
+            if let Some(()) = self.exact(Token![')'])? {
+                return success(params);
+            }
+            if !params.is_empty() {
+                require!(self.exact(Token![,]));
+            }
+            let was_in_catch = std::mem::replace(&mut self.in_catch_parameter, true);
+            let param = self.expression();
+            self.in_catch_parameter = was_in_catch;
+            params.push(self.require(param)?);
+            while let Some(()) = self.exact(Token![;])? {}
+            if let Token![')'] = self.peek() {
+                continue;
+            }
+            self.expected("`)`");
+            if !matches!(self.peek(), Token![,]) {
                 return Err(self.parse_error());
             }
-            let name = path.pop().unwrap();
-            // DreamMaker refuses an `in` that is not in parentheses there.
-            let value = if let Some(()) = self.exact(Token![=])? {
-                Some(require!(self.expression_ex(Some(Strength::Assign), false)))
-            } else {
-                None
-            };
-            return success(CatchParameter::Var(VarStatement {
-                var_type: path.into_iter().skip(1).collect::<VarTypeBuilder>().build(),
-                name,
-                value,
-                list_sizes: Default::default(),
-            }));
         }
-        // DreamMaker ignores a separator after a single name: `catch(a.)`.
-        if let Token::Ident(..) = self.peek_n(0).token
-            && matches!(
-                self.peek_n(1).token,
-                Token![.] | Token![:] | Token![CloseColon]
-            )
-            && matches!(self.peek_n(2).token, Token![')'] | Token![,])
-        {
-            let start = self.updated_location();
-            let Token::Ident(name, _) = self.take() else {
-                unreachable!()
-            };
+    }
+
+    /// How far the `in` list of `input()` or `locate()` reaches. In a `catch`
+    /// parameter it stops before another `in`, as in DreamMaker, which then
+    /// refuses `catch(var/e = locate() in L in L)`.
+    fn in_list_strength(&self) -> Option<Strength> {
+        self.in_catch_parameter.then_some(Strength::Assign)
+    }
+
+    /// Reads a `var/` declaration in a `catch` parameter after `var`.
+    fn catch_var(&mut self) -> Status<CatchVar> {
+        let mut parts: Vec<(Token, Ident)> = Vec::new();
+        let mut then_dot = false;
+        loop {
+            let separator = self.peek_n(0).clone();
+            if !matches!(
+                separator.token,
+                Token![/] | Token![.] | Token![:] | Token![CloseColon]
+            ) {
+                break;
+            }
+            if separator.spaced {
+                return Err(self.error("unexpected whitespace in a `var` path"));
+            }
             self.take();
-            return success(CatchParameter::Place(Expression::Base {
-                term: Box::new(Spanned::new(start, Term::Ident(name))),
-                follow: Box::new([]),
-            }));
+            match self.peek_n(0).clone() {
+                LocatedToken {
+                    token: Token::Ident(name, _),
+                    spaced,
+                    ..
+                } => {
+                    if spaced {
+                        return Err(self.error("unexpected whitespace in a `var` path"));
+                    }
+                    self.take();
+                    parts.push((separator.token, name));
+                },
+                LocatedToken {
+                    token: Token![/] | Token![.] | Token![:] | Token![CloseColon],
+                    ..
+                } => {},
+                _ if separator.token == Token![.] && !parts.is_empty() => {
+                    then_dot = true;
+                    break;
+                },
+                _ => {
+                    return Err(
+                        self.error(format!("`var` path cannot end with `{}`", separator.token))
+                    );
+                },
+            }
         }
-        success(CatchParameter::Place(leading!(self.expression())))
+        // DreamMaker reads `var.datum.e` as something else once a definition
+        // has named `/datum`, and refuses it.
+        if let [(Token![.], root), _, ..] = &parts[..]
+            && self.named_root_types.contains(root)
+        {
+            return Err(self.error(format!(
+                "`var.{root}` type path is not allowed after an earlier definition naming `/{root}`"
+            )));
+        }
+        let Some((_, name)) = parts.pop() else {
+            return Err(self.error("`var` must be followed by a name"));
+        };
+        let mut var_type: VarTypeBuilder = parts.into_iter().map(|(_, part)| part).collect();
+        let suffix = require!(self.var_suffix());
+        var_type.suffix(&suffix);
+        success(CatchVar {
+            var_type: var_type.build(),
+            name,
+            sizes: suffix.list.into_boxed_slice(),
+            then_dot,
+        })
     }
 
     // ------------------------------------------------------------------------
@@ -3131,6 +3199,17 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         self.expected("literal");
         self.expected("variable");
         self.expected("proc call");
+        if self.in_catch_parameter
+            && matches!(self.peek(), Token::Ident(i, _) if *i == ident!("var"))
+            && matches!(
+                self.peek_n(1).token,
+                Token![/] | Token![.] | Token![:] | Token![CloseColon]
+            )
+        {
+            self.take();
+            let var = require!(self.catch_var());
+            return success(Spanned::new(start, Term::CatchVar(Box::new(var))));
+        }
         let term = take_match!(self {
             // term :: 'new' (prefab | (ident field*))? arglist?
             Token::Ident(i, _) if *i == ident!("new") => {
@@ -3281,7 +3360,8 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                                 .with_severity(Severity::Warning)
                                 .register(self.context);
                         }
-                        Some(Box::new(require!(self.expression_ex(None, in_ternary))))
+                        let strength = self.in_list_strength();
+                        Some(Box::new(require!(self.expression_ex(strength, in_ternary))))
                     } else {
                         None
                     };
@@ -3482,6 +3562,28 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         if let Some(follow) = self.list_access(belongs_to, in_ternary)? {
             *typepath_base = None;
             return success(follow);
+        }
+
+        // DreamMaker ignores a separator ending a `catch` parameter
+        // (`catch(a.b.)`), and reads `..` there as a last `.` field
+        // (`catch(a..)` stores into `.`).
+        if self.in_catch_parameter
+            && matches!(self.peek_n(1).token, Token![')'] | Token![,] | Token![;])
+        {
+            match self.peek_n(0).token {
+                Token![.] | Token![:] | Token![CloseColon] => {
+                    self.take();
+                    return try_another();
+                },
+                Token![..] => {
+                    self.take();
+                    return success(Spanned::new(
+                        first_location,
+                        Follow::Field(PropertyAccessKind::Dot, ident!(".")),
+                    ));
+                },
+                _ => {},
+            }
         }
 
         // follow :: '.' ident arglist?

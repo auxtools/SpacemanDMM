@@ -1293,6 +1293,9 @@ pub enum Term {
     GlobalIdent(Ident),
     /// Unscoped `::A(...)` is a shorthand for `global.A(...)`
     GlobalCall(Ident, Box<[Expression]>),
+    /// A `var/` declaration in a `catch` parameter, wherever a term can be
+    /// there (`catch(var/e)`, `catch((var/e) = 1)`, `catch(-(var/e))`).
+    CatchVar(Box<CatchVar>),
 }
 
 impl Term {
@@ -1652,7 +1655,8 @@ pub enum Statement {
     },
     TryCatch {
         try_block: Block,
-        catch_params: Box<[CatchParameter]>,
+        /// Each written parameter. DreamMaker refuses more than one.
+        catch_params: Box<[Expression]>,
         catch_block: Block,
     },
     Continue(Option<Ident>),
@@ -1698,15 +1702,20 @@ pub struct ForListStatement {
     pub block: Block,
 }
 
-/// A parameter of `catch`, which receives the exception.
+/// A `var/` declaration in a `catch` parameter. DreamMaker declares the
+/// variable in the block enclosing the `try`.
 #[derive(Debug, Clone, PartialEq, GetSize)]
-pub enum CatchParameter {
-    /// `var/` and a name, declaring a local variable. DreamMaker ignores a
-    /// value given with `=`.
-    Var(VarStatement),
-    /// Any other expression, such as `e`, `a.b`, `l[1]`, or `/e`. DreamMaker
-    /// refuses expressions it cannot assign to.
-    Place(Expression),
+pub struct CatchVar {
+    /// The declared type, a list when sizes follow the name.
+    pub var_type: VarType,
+    pub name: Ident,
+    /// Sizes after the name, as in `var/list/e[3]` (`None` for `[]`).
+    /// DreamMaker then stores the exception into a list item instead of the
+    /// variable.
+    pub sizes: Box<[Option<Expression>]>,
+    /// Whether a `.` follows the name, as in `var/e.`. DreamMaker then
+    /// stores the exception into `.`.
+    pub then_dot: bool,
 }
 
 /// The place a `for` loop assigns each item or counter to.

@@ -958,6 +958,17 @@ impl ObjectTreeBuilder {
         self.inner[index].docs.extend(collection)
     }
 
+    /// The root types (such as `datum` for `/datum`) a definition has named
+    /// so far.
+    pub(crate) fn named_root_types(&self) -> Vec<Ident> {
+        let root = &self.inner[self.root_index()];
+        root.children
+            .iter()
+            .filter(|(_, child)| self.inner[**child].first_named.is_some())
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
     pub fn root_index(&self) -> TypeIndex {
         TypeIndex(0)
     }
