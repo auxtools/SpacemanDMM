@@ -63,6 +63,8 @@ pub struct Context {
     expansions_at_closing_line: Cell<bool>,
     /// See [`Context::set_pre_516_builtins`].
     pre_516_builtins: Cell<bool>,
+    /// See [`Context::set_pre_1685_type_defaults`].
+    pre_1685_type_defaults: Cell<bool>,
     /// See [`Context::first_macro_start`].
     macro_starts: RefCell<std::collections::BTreeSet<Location>>,
     /// See [`Context::is_expansion`].
@@ -195,6 +197,23 @@ impl Context {
     /// 516.1648.
     pub fn pre_516_builtins(&self) -> bool {
         self.pre_516_builtins.get()
+    }
+
+    /// Sets whether a type's variable defaults do not require its parent type's
+    /// defaults to compile first.
+    ///
+    /// BYOND builds before 516.1685 do not add that parent dependency. Starting in
+    /// 516.1685, DreamMaker compiles a parent type's defaults first, so a default
+    /// that reads `/type::name` on one of its own subtypes forms a cross-reference
+    /// loop. Disabled by default, which follows the 516.1685 behavior.
+    pub fn set_pre_1685_type_defaults(&self, enabled: bool) {
+        self.pre_1685_type_defaults.set(enabled);
+    }
+
+    /// Returns whether type variable defaults omit the parent-first dependency
+    /// introduced in BYOND 516.1685.
+    pub fn pre_1685_type_defaults(&self) -> bool {
+        self.pre_1685_type_defaults.get()
     }
 
     /// Returns how many proc bodies the parser has read with this context.

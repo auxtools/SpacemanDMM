@@ -983,6 +983,7 @@ impl ObjectTreeBuilder {
         self.break_parent_type_cycles(context);
         self.report_inherited_duplicates(context);
         if !parser_fatal_errored {
+            super::cross_references::report_loops(context, &self.inner);
             super::constants::evaluate_all(context, &mut self.inner);
         }
         self.inner

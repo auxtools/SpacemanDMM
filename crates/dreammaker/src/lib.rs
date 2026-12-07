@@ -28,6 +28,7 @@ pub mod ast;
 mod builtins;
 pub mod config;
 pub mod constants;
+mod cross_references;
 pub mod docs;
 mod indents;
 pub mod objtree;

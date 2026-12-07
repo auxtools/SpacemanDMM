@@ -340,3 +340,149 @@ fn bounds_and_vis_flags_are_not_built_into_atom() {
         Some("/atom/movable")
     );
 }
+
+fn loop_lines(code: &'static str, pre_1685: bool) -> Vec<u32> {
+    let context = Context::default();
+    context.set_pre_1685_type_defaults(pre_1685);
+    let (context, _) = parse_with(context, code);
+    let mut lines: Vec<u32> = context
+        .errors()
+        .iter()
+        .filter(|e| e.description().contains("cross-reference loop"))
+        .map(|e| e.location().line)
+        .collect();
+    lines.sort();
+    lines
+}
+
+/// Each case with the lines DreamMaker 516.1689 and 515.1637 report.
+const CROSS_REFERENCES: &[(&str, &[u32], &[u32])] = &[
+    (
+        "/datum/b\n    var/w = 1\n    var/v = /datum/b::w",
+        &[3],
+        &[3],
+    ),
+    (
+        "/datum/b\n    var/v = /datum/b::w\n    var/w = 1",
+        &[2],
+        &[2],
+    ),
+    (
+        "/datum/b\n    var/w = list(1)\n    var/static/v = list(2, /datum/b::w)",
+        &[3],
+        &[3],
+    ),
+    (
+        "/datum/b\n    var/w = 1\n    var/global/v = type::w",
+        &[3],
+        &[3],
+    ),
+    ("/obj/b\n    var/v = /obj/b::name", &[2], &[2]),
+    (
+        "/datum/b\n    var/v = /datum/b::f()\n/datum/b/proc/f()",
+        &[2],
+        &[2],
+    ),
+    (
+        "/datum/a\n    var/w = 1\n/datum/a/b\n    w = 2\n    var/v = /datum/a/b::w",
+        &[5],
+        &[5],
+    ),
+    (
+        "/datum/a\n    var/w = /datum/b::x\n    var/k = 1\n/datum/b\n    var/x = 1\n    var/v = /datum/a::k",
+        &[2, 6],
+        &[2, 6],
+    ),
+    (
+        "/datum/a\n    var/v = /datum/b::x\n    var/z = 3\n/datum/b\n    var/x = /datum/c::y\n/datum/c\n    var/y = 1\n    var/q = /datum/a::z",
+        &[2, 5, 8],
+        &[2, 5, 8],
+    ),
+    (
+        "/datum/b\n    var/w = 1\nvar/const/g = /datum/b::w\n/datum/b/var/v = g",
+        &[3, 4],
+        &[3, 4],
+    ),
+    (
+        "/datum/b\n    var/w = 1\n    var/static/s = global.g\nvar/g = /datum/b::w",
+        &[3, 4],
+        &[3, 4],
+    ),
+    (
+        "/datum/a\n    var/v = /datum/a/b::w\n/datum/a/b\n    var/w = 1",
+        &[2],
+        &[],
+    ),
+    (
+        "/datum/a\n    var/v = /datum/a/b/c::q\n/datum/a/b/c\n    var/q = 1",
+        &[2],
+        &[],
+    ),
+    (
+        "/datum/x\n    parent_type = /datum/a\n    var/w = 1\n/datum/a\n    var/v = /datum/x::w",
+        &[5],
+        &[],
+    ),
+    (
+        "/datum/a\n    var/v = /datum/c::w\n/datum/c\n    var/w = /datum/a/b::q\n/datum/a/b\n    var/q = 1",
+        &[2, 4],
+        &[],
+    ),
+    (
+        "/datum/a\n    var/w = 1\n/datum/a/b\n    var/v = /datum/a::w",
+        &[],
+        &[],
+    ),
+    (
+        "/datum/a\n    var/w = 1\n/datum/a/b\n    var/v = parent_type::w",
+        &[],
+        &[],
+    ),
+    (
+        "/datum/a/b\n    var/w = 1\n/datum/a/c\n    var/v = /datum/a/b::w",
+        &[],
+        &[],
+    ),
+    (
+        "/datum/a/b\n    parent_type = /datum/c\n    var/w = 1\n/datum/a\n    var/v = /datum/a/b::w\n/datum/c",
+        &[],
+        &[],
+    ),
+    (
+        "/datum/a\n    var/v = /datum/c::w\n    var/k = 1\n/datum/c\n    var/w = 1\n/datum/c/d\n    var/z = /datum/a::k",
+        &[],
+        &[],
+    ),
+    ("/datum/b\n    var/w = 1\nvar/g = /datum/b::w", &[], &[]),
+    (
+        "/datum/g\n    var/const/K = 5\n    var/v = G.K\nvar/datum/g/G",
+        &[],
+        &[],
+    ),
+    (
+        "/datum/b\n    var/w = 1\n/datum/b/proc/f(x = /datum/b::w)\n    var/static/s = /datum/b::w",
+        &[],
+        &[],
+    ),
+    (
+        "var/a = /datum/b::w\n/datum/b\n    var/w = 1\n    var/v = list(a = 2)",
+        &[],
+        &[],
+    ),
+];
+
+#[test]
+fn reads_in_defaults_that_need_each_other_first_are_errors() {
+    for &(code, from_1685, before_1685) in CROSS_REFERENCES {
+        assert_eq!(
+            loop_lines(code, false),
+            from_1685,
+            "516.1685 and later:\n{code}"
+        );
+        assert_eq!(
+            loop_lines(code, true),
+            before_1685,
+            "before 516.1685:\n{code}"
+        );
+    }
+}

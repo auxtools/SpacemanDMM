@@ -170,13 +170,12 @@ fn a_later_override_is_left_unfolded() {
 /datum/foo()
 /obj/var/reference = /datum::foo()
 /obj/var/in_list = list(/datum::foo())
-/obj/var/read = /obj::reference
+/mob/var/read = /obj::reference
 ",
         |context, tree| {
             assert_no_errors(&context);
-            let obj = tree.find("/obj").unwrap();
-            for var in ["reference", "in_list", "read"] {
-                let value = obj.get_value(var).unwrap();
+            for (ty, var) in [("/obj", "reference"), ("/obj", "in_list"), ("/mob", "read")] {
+                let value = tree.find(ty).unwrap().get_value(var).unwrap();
                 assert_eq!(value.constant, None, "{var} folded");
                 assert!(value.evaluation_failed, "{var} not marked as failed");
             }
@@ -216,7 +215,7 @@ fn built_in_procs_need_an_override() {
 /mob/Login()
 /obj/var/overridden = /mob::Login()
 /obj/var/not_overridden = /mob::Logout()
-/obj/var/inherited = /obj::Click()
+/obj/var/inherited = /turf::Click()
 ",
         |context, tree| {
             let errors = context.errors();

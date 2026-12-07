@@ -75,14 +75,22 @@ var/global/bill = 1
         |context, tree| {
             let errors = context.errors();
 
-            // Check for errors
-            let mut sum_errors: Vec<String> = vec![];
-            for error in errors.iter() {
-                sum_errors.push(format!("{error}"));
-            }
+            // Check for errors. DreamMaker refuses `type::` reads in a type's
+            // own defaults, but they still fold.
+            let sum_errors: Vec<String> = errors
+                .iter()
+                .filter(|e| !e.description().contains("cross-reference loop"))
+                .map(|e| format!("{e}"))
+                .collect();
             if !sum_errors.is_empty() {
                 panic!("\n{}", sum_errors.join("\n").as_str());
             }
+            let loops: Vec<u32> = errors
+                .iter()
+                .filter(|e| e.description().contains("cross-reference loop"))
+                .map(|e| e.location().line)
+                .collect();
+            assert_eq!(loops, [2, 4, 6]);
             // test type::var in typedef
             let parent_type = tree.find("/datum/test").unwrap();
             let type_read = parent_type.get_value("heck").unwrap();
