@@ -122,6 +122,20 @@ impl Context {
     }
 }
 
+/// How far a range loop's `step` is read as DreamMaker's simple chain of
+/// fields, see [`Parser::is_single_step_term`].
+#[derive(Clone, Copy)]
+enum StepChain {
+    /// A name or literal and plain fields so far.
+    Simple,
+    /// The chain ended in `[i]` or `.f()`. Only a field or call may follow.
+    AfterSuffix,
+    /// The chain ended in `++` or `--`. Nothing may follow.
+    AfterIncrement,
+    /// Read as an ordinary expression: anything but `++` or `--` follows.
+    General,
+}
+
 // ----------------------------------------------------------------------------
 // Operator precedence table
 
@@ -2461,7 +2475,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
     ) -> Status<Statement> {
         // step 2
         let step = if let Some(()) = self.exact_ident(ident!("step"))? {
-            Some(require!(self.expression()))
+            Some(require!(self.step(keyword)))
         } else {
             None
         };
@@ -2478,6 +2492,136 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             step,
             block: require!(self.block()),
         })))
+    }
+
+    /// A range loop's `step`. DreamMaker reads one term there, not an
+    /// expression. In a loop written with `=`, an assignment after it, as
+    /// in `step s = 2`, is kept as an assignment expression: DreamMaker then
+    /// compiles no code for the loop.
+    fn step(&mut self, keyword: RangeKeyword) -> Status<Expression> {
+        let step = require!(self.group(false));
+        let next = BINARY_OPS
+            .iter()
+            .find(|op| op.matches(self.peek()))
+            .copied();
+        if let (
+            Some(OpInfo {
+                oper: Op::AssignOp(op),
+                ..
+            }),
+            RangeKeyword::Assign,
+        ) = (next, keyword)
+        {
+            self.take();
+            let rhs = require!(self.expression());
+            return success(Expression::AssignOp {
+                op,
+                lhs: Box::new(step),
+                rhs: Box::new(rhs),
+            });
+        }
+        if next.is_some() || !self.is_single_step_term(&step) {
+            return Err(
+                self.error("`step` requires a single term (wrap other expressions in parentheses)")
+            );
+        }
+        success(step)
+    }
+
+    /// Whether DreamMaker accepts `expr` as a range loop's `step`: a term
+    /// with no prefix operator but the `-` of a negative number, not a
+    /// global proc call unless a field follows it, and with suffixes (`[i]`,
+    /// `.f()`, `++`, `--`) only where its reading of `step` allows them.
+    fn is_single_step_term(&self, expr: &Expression) -> bool {
+        let Expression::Base { term, follow } = expr else {
+            return false;
+        };
+        let prefix = follow.iter().position(|f| {
+            matches!(
+                f.elem,
+                Follow::Unary(
+                    UnaryOp::Neg
+                        | UnaryOp::Not
+                        | UnaryOp::BitNot
+                        | UnaryOp::PreIncr
+                        | UnaryOp::PreDecr
+                        | UnaryOp::Reference
+                        | UnaryOp::Dereference
+                )
+            )
+        });
+        if let Some(at) = prefix {
+            return at == 0
+                && follow.len() == 1
+                && matches!(term.elem, Term::Int(_) | Term::Float(_))
+                && self
+                    .context
+                    .is_negative_literal(follow[0].location, term.location);
+        }
+        if term.elem == Term::Ident(ident!("global"))
+            && matches!(follow.first().map(|f| &f.elem), Some(Follow::Call(..)))
+        {
+            return false;
+        }
+        let mut chain = match term.elem {
+            Term::Ident(_)
+            | Term::GlobalIdent(_)
+            | Term::Null
+            | Term::Int(_)
+            | Term::Float(_)
+            | Term::String(_)
+            | Term::Resource(_) => StepChain::Simple,
+            Term::Expr(_)
+            | Term::InterpString(..)
+            | Term::Prefab(_)
+            | Term::SelfCall(_)
+            | Term::ParentCall(_)
+            | Term::__PROC__
+            | Term::__TYPE__ => StepChain::General,
+            Term::Call(..) | Term::GlobalCall(..) if !follow.is_empty() => StepChain::AfterSuffix,
+            _ => return false,
+        };
+        for f in follow.iter() {
+            let suffix = matches!(
+                f.elem,
+                Follow::Index(ListAccessKind::Normal, _)
+                    | Follow::Call(PropertyAccessKind::Dot | PropertyAccessKind::Colon, ..)
+            );
+            let increment = matches!(f.elem, Follow::Unary(UnaryOp::PostIncr | UnaryOp::PostDecr));
+            let safe = matches!(
+                f.elem,
+                Follow::Index(ListAccessKind::Safe, _)
+                    | Follow::Field(
+                        PropertyAccessKind::SafeDot | PropertyAccessKind::SafeColon,
+                        _
+                    )
+                    | Follow::Call(
+                        PropertyAccessKind::SafeDot | PropertyAccessKind::SafeColon,
+                        ..
+                    )
+            );
+            let plain_field = matches!(
+                f.elem,
+                Follow::Field(PropertyAccessKind::Dot | PropertyAccessKind::Colon, _)
+            );
+            let field = matches!(
+                f.elem,
+                Follow::Field(kind, _) | Follow::Call(kind, ..) if kind != PropertyAccessKind::Scope
+            );
+            chain = match chain {
+                StepChain::General if increment => return false,
+                StepChain::General => StepChain::General,
+                StepChain::AfterIncrement => return false,
+                StepChain::AfterSuffix if field => StepChain::General,
+                StepChain::AfterSuffix => return false,
+                StepChain::Simple if increment => StepChain::AfterIncrement,
+                StepChain::Simple if safe => StepChain::General,
+                StepChain::Simple if suffix => StepChain::AfterSuffix,
+                StepChain::Simple if plain_field => StepChain::Simple,
+                StepChain::Simple => StepChain::General,
+            };
+        }
+        true
     }
 
     fn comma(&mut self) -> Status<()> {

@@ -2114,3 +2114,156 @@ fn range_loops_record_their_keyword() {
         },
     );
 }
+
+#[test]
+fn a_range_loop_step_is_a_single_term() {
+    let accepted = [
+        "2",
+        "-1",
+        "-1.5",
+        "NEG",
+        "(2 - 1)",
+        "s",
+        "d.n",
+        "d.x.n",
+        "d:n",
+        "d?.n",
+        "d?:n",
+        "d.g()",
+        "d:g()",
+        "l[2]",
+        "l[f(9)]",
+        "l[1].n",
+        "l[1].g()",
+        "d.n[1]",
+        "\"ab\"[1]",
+        "2[1]",
+        "\"x\"",
+        "\"[s]\"",
+        "\"[s]\"[1]",
+        "null",
+        "1.5",
+        "global.gs",
+        "global.gs++",
+        "/datum/d::n",
+        "d::n",
+        "d::l[1]",
+        "s++",
+        "s--",
+        "d.n++",
+        "\"ab\"++",
+        "src",
+        "src[1]",
+        ".",
+        ".[1]",
+        "(f(1))",
+        "(l)[1]",
+        "(l)[1][2]",
+        "(d).g()",
+        "l?[2]",
+        "l?[1][2]",
+        "d?.g()",
+        "d?.g()[1]",
+        "d?.l[1]",
+        "l[1]?.g()",
+        "f(1).n",
+        "d.g().n",
+        "d.g()?.n",
+        "d.g().h()",
+        "l[1].g()[1]",
+        "..()",
+        ".()",
+        "s = 2",
+        "s += 1",
+        "2 = 3",
+        "d.n = 3",
+    ];
+    let refused = [
+        "- 1",
+        "-s",
+        "-N",
+        "!s",
+        "~s",
+        "++s",
+        "-d.n",
+        "-f(1)",
+        "-(s)",
+        "-l[2]",
+        "2 - 1",
+        "s - 2",
+        "f(1)",
+        "f(1) + 1",
+        "s * 2",
+        "s ? 1 : 2",
+        "s == 2",
+        "s in l",
+        "list(1)",
+        "new /datum/d",
+        "abs(s)",
+        "call(/proc/f)(1)",
+        "global.f()",
+        "l[1][2]",
+        "d.g()[1]",
+        "l[1]++",
+        "s++.n",
+        "(s)++",
+        "d::n++",
+        "d?.n++",
+        "l[1]::n",
+        "d.g()::n",
+    ];
+    for step in ["s = 2", "s += 1"] {
+        let code =
+            format!("/proc/test(x, s)\n    for (x in 1 to 10 step {step})\n        return\n");
+        let (diagnostics, _) = diagnostics_with(|_| {}, Box::leak(code.into_boxed_str()));
+        assert!(
+            diagnostics.iter().any(|d| d.contains(" Error ")),
+            "in, step {step}: {diagnostics:#?}"
+        );
+    }
+    for (step, wanted) in accepted
+        .iter()
+        .map(|h| (h, false))
+        .chain(refused.iter().map(|h| (h, true)))
+    {
+        let code = format!(
+            "
+#define NEG -1
+#define N 1
+/datum/d
+    var/n = 2
+    var/datum/d/x
+    var/list/l
+    proc/g()
+    proc/h()
+var/gs = 2
+/proc/f(a)
+/datum/d/proc/test(s, datum/d/d, list/l)
+    for (var/i = 1 to 10 step {step})
+        return
+"
+        );
+        let (diagnostics, tree) = diagnostics_with(|_| {}, Box::leak(code.into_boxed_str()));
+        let refused = diagnostics.iter().any(|d| d.contains(" Error "));
+        assert_eq!(refused, wanted, "step {step}: {diagnostics:#?}");
+        if !wanted {
+            let code = tree
+                .find("/datum/d")
+                .unwrap()
+                .get_proc("test")
+                .unwrap()
+                .get()
+                .code
+                .clone()
+                .unwrap();
+            let Statement::ForRange(range) = &code[0].elem else {
+                panic!("step {step}: {:?}", code[0].elem);
+            };
+            assert_eq!(
+                matches!(range.step, Some(Expression::AssignOp { .. })),
+                step.contains('='),
+                "step {step}: {range:?}"
+            );
+        }
+    }
+}
