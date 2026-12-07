@@ -71,6 +71,8 @@ pub struct Context {
     macro_starts: RefCell<std::collections::BTreeSet<Location>>,
     /// See [`Context::is_expansion`].
     expansions: RefCell<std::collections::BTreeSet<Location>>,
+    /// See [`Context::is_negative_literal`].
+    negative_literals: RefCell<std::collections::BTreeSet<Location>>,
     /// Start locations of preprocessor directives.
     directives: RefCell<std::collections::BTreeSet<Location>>,
     /// End lines of multiline tokens, indexed by start location.
@@ -549,6 +551,27 @@ impl Context {
         self.expansions.borrow_mut().insert(at);
     }
 
+    /// Records that the macro expansion located at `at` spells a `-` and
+    /// a number with nothing between them.
+    pub(crate) fn note_negative_literal(&self, at: Location) {
+        self.negative_literals.borrow_mut().insert(at);
+    }
+
+    /// Returns whether a `-` at `minus` and a number at `number` were
+    /// written as one negative number, as DreamMaker reads them: with
+    /// nothing between them in the source, or both inside one macro
+    /// expansion that spells them together. Tokens from different
+    /// expansions, or from an expansion and the source around it, never
+    /// form one. An expansion is judged as a whole, so one that spells
+    /// both `-1` and `- 1` reads each as `-1`.
+    pub fn is_negative_literal(&self, minus: Location, number: Location) -> bool {
+        match (self.is_expansion(minus), self.is_expansion(number)) {
+            (false, false) => minus.line == number.line && minus.column + 1 == number.column,
+            (true, true) => minus == number && self.negative_literals.borrow().contains(&minus),
+            _ => false,
+        }
+    }
+
     /// Returns whether tokens at `at` come from a macro expansion.
     pub fn is_expansion(&self, at: Location) -> bool {
         self.expansions.borrow().contains(&at)
@@ -611,6 +634,7 @@ impl Context {
         forget(&mut self.token_breaks.borrow_mut(), range.clone());
         forget_set(&mut self.macro_starts.borrow_mut(), range.clone());
         forget_set(&mut self.expansions.borrow_mut(), range.clone());
+        forget_set(&mut self.negative_literals.borrow_mut(), range.clone());
         forget_set(&mut self.directives.borrow_mut(), range);
     }
 

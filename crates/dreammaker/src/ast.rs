@@ -1697,12 +1697,12 @@ impl ForListVar {
     /// The loop variable an expression names: a plain name, or any other
     /// term with its follows. Other expressions, such as operators, and
     /// literals (in parentheses or negated or not) are not loop variables.
-    /// `expanded` tells whether a token at a location comes from a macro
-    /// expansion, so a `-` and number spelled apart in the source are not
-    /// taken for a negative number.
+    /// `negative_literal` tells whether a `-` and a number at two
+    /// locations were written as one negative number (see
+    /// [`crate::Context::is_negative_literal`]).
     pub fn from_expression(
         expr: Expression,
-        expanded: impl Fn(Location) -> bool,
+        negative_literal: impl Fn(Location, Location) -> bool,
     ) -> Option<ForListVar> {
         match expr {
             Expression::Base {
@@ -1711,7 +1711,7 @@ impl ForListVar {
             } if follow.is_empty() && matches!(term.elem, Term::Ident(_)) => {
                 expr.into_ident().map(ForListVar::Name)
             },
-            Expression::Base { .. } if is_literal_variable(&expr, &expanded) => None,
+            Expression::Base { .. } if is_literal_variable(&expr, &negative_literal) => None,
             Expression::Base { .. } => Some(ForListVar::Place(expr)),
             _ => None,
         }
@@ -1726,12 +1726,15 @@ impl ForListVar {
     }
 }
 
-fn is_literal_variable(expr: &Expression, expanded: &impl Fn(Location) -> bool) -> bool {
+fn is_literal_variable(
+    expr: &Expression,
+    negative_literal: &impl Fn(Location, Location) -> bool,
+) -> bool {
     let Expression::Base { term, follow } = expr else {
         return false;
     };
     if let (Term::Expr(inner), true) = (&term.elem, follow.is_empty()) {
-        return is_literal_variable(inner, expanded);
+        return is_literal_variable(inner, negative_literal);
     }
     let literal = matches!(
         term.elem,
@@ -1746,12 +1749,7 @@ fn is_literal_variable(expr: &Expression, expanded: &impl Fn(Location) -> bool) 
                     location,
                 },
             ],
-        ) => {
-            location.line == term.location.line
-                && location.column + 1 == term.location.column
-                && !expanded(*location)
-                && !expanded(term.location)
-        },
+        ) => negative_literal(*location, term.location),
         _ => false,
     };
     literal && follow.is_empty() || negated_number

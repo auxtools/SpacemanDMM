@@ -1321,9 +1321,11 @@ impl<'ctx> Preprocessor<'ctx> {
                             self.empty_watch = Some((at, self.output_count));
                         }
                         self.context.note_expansion(self.last_input_loc);
+                        let tokens = subst.into_iter().zip(spelled(spelling)).collect();
+                        note_negative_literals(self.context, self.last_input_loc, &tokens);
                         self.include_stack.stack.push(Include::Expansion {
                             //name: ident.to_owned(),
-                            tokens: subst.into_iter().zip(spelled(spelling)).collect(),
+                            tokens,
                             location: self.last_input_loc,
                         });
                         return Ok(());
@@ -1581,6 +1583,7 @@ impl<'ctx> Preprocessor<'ctx> {
                         }
                         expansion.number_lines(close_line);
                         self.context.note_expansion(location);
+                        note_negative_literals(self.context, location, &expansion.tokens);
                         self.include_stack.stack.push(Include::Expansion {
                             //name: ident.to_owned(),
                             tokens: expansion.tokens,
@@ -1737,6 +1740,28 @@ impl ArgText {
             string.push_str(trailing);
         }
         string
+    }
+}
+
+/// Records an expansion at `location` that spells a `-` directly before a
+/// number, which DreamMaker reads as one negative number. Tokens joined by
+/// `##` have no recorded spacing and count as written together.
+fn note_negative_literals(
+    context: &Context,
+    location: Location,
+    tokens: &VecDeque<(Token, Spelling)>,
+) {
+    let joined =
+        tokens
+            .iter()
+            .zip(tokens.iter().skip(1))
+            .any(|((minus, _), (number, spelling))| {
+                *minus == Token![-]
+                    && matches!(number, Token::Int(_) | Token::Float(_))
+                    && spelling.space_before.as_deref().is_none_or(str::is_empty)
+            });
+    if joined {
+        context.note_negative_literal(location);
     }
 }
 

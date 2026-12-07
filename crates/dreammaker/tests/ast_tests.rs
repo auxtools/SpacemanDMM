@@ -1959,3 +1959,47 @@ fn an_operator_after_a_missing_else_arm_is_an_error() {
         assert!(error.starts_with(&format!("{line}:")), "{diagnostics:#?}");
     }
 }
+
+#[test]
+fn macros_that_spell_a_negative_number_are_literal_loop_variables() {
+    let refused = [
+        "NEG",
+        "NEGF",
+        "M(-1)",
+        "MN(1)",
+        "P(-1)",
+        "M(NEG)",
+        "C(-, 1)",
+        "NEG in l",
+        "NEG = 1 to 2",
+    ];
+    let accepted = [
+        "NEGS", "-N", "M(- 1)", "M(-)1", "-M(1)", "MN(N)", "MNS(1)", "M(-N)", "-NEG", "M2(-, 1)",
+    ];
+    for (header, wanted) in refused
+        .iter()
+        .map(|h| (h, true))
+        .chain(accepted.iter().map(|h| (h, false)))
+    {
+        let code = format!(
+            "
+#define NEG -1
+#define NEGS - 1
+#define NEGF -1.5
+#define N 1
+#define M(x) x
+#define MN(x) -x
+#define MNS(x) - x
+#define P(x) (x)
+#define C(a, b) a##b
+#define M2(x, y) x y
+/proc/test(list/l)
+    for ({header})
+        return
+"
+        );
+        let (diagnostics, _) = diagnostics_with(|_| {}, Box::leak(code.into_boxed_str()));
+        let refused = diagnostics.iter().any(|d| d.contains(" Error "));
+        assert_eq!(refused, wanted, "for ({header}): {diagnostics:#?}");
+    }
+}

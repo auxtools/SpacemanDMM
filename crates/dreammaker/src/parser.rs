@@ -2356,7 +2356,9 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
     }
 
     fn loop_variable(&self, expr: Expression) -> Option<ForListVar> {
-        ForListVar::from_expression(expr, |at| self.context.is_expansion(at))
+        ForListVar::from_expression(expr, |minus, number| {
+            self.context.is_negative_literal(minus, number)
+        })
     }
 
     // for(var/a = 1 to 20
