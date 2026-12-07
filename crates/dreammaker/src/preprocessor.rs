@@ -45,6 +45,10 @@ pub struct Spelling {
     pub written: Option<Box<str>>,
     /// Number of line breaks inside the token.
     pub breaks: u32,
+    /// Whether spaces or tabs come before the token, for
+    /// [`LocatedToken::spaced`]. Comments and line continuations do not count,
+    /// but in a macro's body the indentation after a continuation does.
+    pub spaced: bool,
 }
 
 impl Define {
@@ -139,6 +143,7 @@ impl DefineHistory {
             last_input_loc: location,
             last_printable_input_loc: location,
             output: Default::default(),
+            input_spaced: false,
             danger_idents: Default::default(),
             docs_in: Default::default(),
             in_interp_string: 0,
@@ -166,6 +171,7 @@ impl DefineHistory {
             last_input_loc: self.last_input_loc,
             last_printable_input_loc: self.last_input_loc,
             output: Default::default(),
+            input_spaced: false,
             danger_idents: Default::default(),
             docs_in: Default::default(),
             in_interp_string: 0,
@@ -329,6 +335,8 @@ impl<'ctx> Include<'ctx> {
 #[derive(Debug, Default)]
 struct IncludeStack<'ctx> {
     stack: Vec<Include<'ctx>>,
+    /// Whether a macro expansion has ended since the last token was read.
+    expansion_ended: bool,
 }
 
 impl<'ctx> IncludeStack<'ctx> {
@@ -362,7 +370,21 @@ impl<'ctx> IncludeStack<'ctx> {
     /// Returns the next token and an optional spelling. The spelling is `Some`
     /// for a token from a macro expansion and `None` for a token read from a
     /// file, whose spelling the caller derives from the source.
+    ///
+    /// Sets [`LocatedToken::spaced`] for whitespace before a token in a
+    /// macro, and for the end of a macro expansion, besides the whitespace
+    /// the lexer saw before a file token.
     fn next_spelled(&mut self) -> Option<(LocatedToken, Option<Spelling>)> {
+        let (mut token, spelling) = self.next_unspaced()?;
+        let written = match &spelling {
+            Some(spelling) => spelling.spaced,
+            None => token.spaced,
+        };
+        token.spaced = std::mem::take(&mut self.expansion_ended) || written;
+        Some((token, spelling))
+    }
+
+    fn next_unspaced(&mut self) -> Option<(LocatedToken, Option<Spelling>)> {
         loop {
             match self.stack.last_mut() {
                 Some(&mut Include::File { ref mut lexer, .. }) => {
@@ -383,7 +405,9 @@ impl<'ctx> IncludeStack<'ctx> {
                 },
                 None => return None,
             }
-            self.stack.pop();
+            if let Some(Include::Expansion { .. }) = self.stack.pop() {
+                self.expansion_ended = true;
+            }
         }
     }
 }
@@ -430,6 +454,21 @@ impl Ifdef {
     }
 }
 
+/// DreamMaker reads a macro's body and arguments again as text, with comments
+/// and line continuations removed, so a `?` written apart from a following
+/// `.`, `:`, or `[` (`?/**/.`) is read as `?.`, `?:`, or `?[` there.
+fn join_safe_access(prev: &Token, next: &Token) -> Option<Token> {
+    if *prev != Token![?] {
+        return None;
+    }
+    match next {
+        Token![.] => Some(Token![?.]),
+        Token![:] | Token![CloseColon] => Some(Token![?:]),
+        Token!['['] => Some(Token![?'[']),
+        _ => None,
+    }
+}
+
 #[derive(Debug)]
 /// C-like preprocessor for DM. Expands directives and macro invocations.
 pub struct Preprocessor<'ctx> {
@@ -443,6 +482,10 @@ pub struct Preprocessor<'ctx> {
     multiple_locations: HashMap<FileId, Location>,
     last_input_loc: Location,
     output: VecDeque<LocatedToken>,
+    /// Whether the token being processed follows the end of a macro
+    /// expansion or whitespace written in a macro, for
+    /// [`LocatedToken::spaced`].
+    input_spaced: bool,
     ifdef_stack: Vec<Ifdef>,
     ifdef_history: IntervalTree<Location, bool>,
     annotations: Option<AnnotationTree>,
@@ -488,6 +531,7 @@ impl<'ctx> Preprocessor<'ctx> {
             env_file,
             include_stack: IncludeStack {
                 stack: vec![include],
+                expansion_ended: false,
             },
             include_locations: Default::default(),
             multiple_locations: Default::default(),
@@ -501,6 +545,7 @@ impl<'ctx> Preprocessor<'ctx> {
             last_input_loc: Location::UNKNOWN,
             last_printable_input_loc: Location::UNKNOWN,
             output: Default::default(),
+            input_spaced: false,
             danger_idents: Default::default(),
             docs_in: Default::default(),
             in_interp_string: 0,
@@ -525,6 +570,7 @@ impl<'ctx> Preprocessor<'ctx> {
             env_file,
             include_stack: IncludeStack {
                 stack: vec![include],
+                expansion_ended: false,
             },
             include_locations: Default::default(),
             multiple_locations: Default::default(),
@@ -538,6 +584,7 @@ impl<'ctx> Preprocessor<'ctx> {
             last_input_loc: Location::UNKNOWN,
             last_printable_input_loc: Location::UNKNOWN,
             output: Default::default(),
+            input_spaced: false,
             danger_idents: Default::default(),
             docs_in: Default::default(),
             in_interp_string: 0,
@@ -798,8 +845,11 @@ impl<'ctx> Preprocessor<'ctx> {
     }
 
     fn push_output(&mut self, token: Token) {
-        self.output
-            .push_back(LocatedToken::new(self.last_input_loc, token));
+        let spaced = !token.is_whitespace() && std::mem::take(&mut self.input_spaced);
+        self.output.push_back(LocatedToken {
+            spaced,
+            ..LocatedToken::new(self.last_input_loc, token)
+        });
     }
 
     /// Returns how the file token at `start` was written, given where the
@@ -822,6 +872,7 @@ impl<'ctx> Preprocessor<'ctx> {
             space_before,
             written: self.context.written_text(start),
             breaks: self.context.token_breaks(start),
+            spaced: false,
         }
     }
 
@@ -1119,9 +1170,23 @@ impl<'ctx> Preprocessor<'ctx> {
                                         let mut written = self.spelling_after(after, next.start);
                                         if subst.is_empty() {
                                             written.space_before = Some("".into());
+                                        } else {
+                                            written.spaced = next.spaced
+                                                || self
+                                                    .context
+                                                    .spacing(next.start)
+                                                    .is_some_and(|spacing| spacing.indented);
+                                        }
+                                        prev_end = next.end;
+                                        if let Some(joined) = subst
+                                            .last()
+                                            .filter(|_| !written.spaced)
+                                            .and_then(|last| join_safe_access(last, &other))
+                                        {
+                                            *subst.last_mut().unwrap() = joined;
+                                            continue;
                                         }
                                         spelling.push(written);
-                                        prev_end = next.end;
                                         subst.push(other);
                                     },
                                 }
@@ -1368,8 +1433,16 @@ impl<'ctx> Preprocessor<'ctx> {
                                 return Err(self.error("unexpected EOF"));
                             };
                             let from_file = spelling.is_none();
-                            let spelling = spelling
-                                .unwrap_or_else(|| self.spelling_after(prev_end, located.start));
+                            let continued = from_file
+                                && self
+                                    .context
+                                    .spacing(located.start)
+                                    .is_some_and(|s| s.continuations > 0);
+                            let spelling = Spelling {
+                                spaced: located.spaced || continued,
+                                ..spelling
+                                    .unwrap_or_else(|| self.spelling_after(prev_end, located.start))
+                            };
                             prev_end = from_file.then_some(located.end);
                             if this_arg.is_empty() {
                                 // DreamMaker drops the whitespace before an argument, but keeps a
@@ -1386,6 +1459,7 @@ impl<'ctx> Preprocessor<'ctx> {
                             match located.token {
                                 Token![')'] | Token![,] if parens == 0 => {
                                     this_text.trailing = spelling.space_before;
+                                    this_text.trailing_spaced = spelling.spaced;
                                     this_text.trim_breaks(&this_arg);
                                     args.push(std::mem::take(&mut this_arg));
                                     arg_texts.push(std::mem::take(&mut this_text));
@@ -1398,6 +1472,14 @@ impl<'ctx> Preprocessor<'ctx> {
                                         Token!['('] => parens += 1,
                                         Token![')'] => parens -= 1,
                                         _ => {},
+                                    }
+                                    if let Some(joined) = this_arg
+                                        .last()
+                                        .filter(|_| !spelling.spaced)
+                                        .and_then(|last| join_safe_access(last, &token))
+                                    {
+                                        *this_arg.last_mut().unwrap() = joined;
+                                        continue;
                                     }
                                     let mut spelling = spelling;
                                     if token == Token!['\n'] {
@@ -1433,6 +1515,7 @@ impl<'ctx> Preprocessor<'ctx> {
 
                         // paste them into the expansion
                         let mut expansion = ExpansionBuilder::default();
+                        let body_spaced = |k: usize| spelling.get(k).is_some_and(|s| s.spaced);
                         let body_space = |k: usize| -> Option<&str> {
                             spelling.get(k).and_then(|s| s.space_before.as_deref())
                         };
@@ -1445,6 +1528,7 @@ impl<'ctx> Preprocessor<'ctx> {
                                         Some(i) => {
                                             expansion.substitute(
                                                 body_space(k),
+                                                body_spaced(k),
                                                 &args[i],
                                                 &arg_texts[i],
                                             );
@@ -1452,6 +1536,7 @@ impl<'ctx> Preprocessor<'ctx> {
                                         None => expansion.push(
                                             Token::Ident(ident, ws),
                                             body_space(k),
+                                            body_spaced(k),
                                             None,
                                         ),
                                     }
@@ -1538,6 +1623,7 @@ impl<'ctx> Preprocessor<'ctx> {
                                                 expansion.push(
                                                     Token::String(string.into(), StringKind::Raw),
                                                     body_space(k),
+                                                    body_spaced(k),
                                                     None,
                                                 );
                                             },
@@ -1567,6 +1653,7 @@ impl<'ctx> Preprocessor<'ctx> {
                                 _ => expansion.push(
                                     token,
                                     body_space(k),
+                                    body_spaced(k),
                                     spelling.get(k).and_then(|s| s.written.clone()),
                                 ),
                             }
@@ -1684,6 +1771,9 @@ struct ArgText {
     /// Whitespace before the comma or closing parenthesis that ends the
     /// argument.
     trailing: Option<Box<str>>,
+    /// Whether that whitespace has spaces or tabs, for
+    /// [`LocatedToken::spaced`].
+    trailing_spaced: bool,
 }
 
 impl ArgText {
@@ -1707,10 +1797,12 @@ impl ArgText {
         for part in parts {
             joined.spellings.push(Spelling {
                 space_before: joined.trailing.take(),
+                spaced: joined.trailing_spaced,
                 ..Spelling::default()
             });
             joined.spellings.extend(part.spellings);
             joined.trailing = part.trailing;
+            joined.trailing_spaced = part.trailing_spaced;
         }
         joined
     }
@@ -1772,6 +1864,8 @@ struct ExpansionBuilder {
     /// Trailing whitespace from the last substituted argument, placed before
     /// the next token, or `None` when unknown.
     pending: Option<String>,
+    /// Whether that whitespace has spaces or tabs.
+    pending_spaced: bool,
 }
 
 impl Default for ExpansionBuilder {
@@ -1779,6 +1873,7 @@ impl Default for ExpansionBuilder {
         ExpansionBuilder {
             tokens: VecDeque::new(),
             pending: Some(String::new()),
+            pending_spaced: false,
         }
     }
 }
@@ -1790,41 +1885,59 @@ fn join_space<'a>(pieces: impl IntoIterator<Item = Option<&'a str>>) -> Option<S
 
 impl ExpansionBuilder {
     /// Adds a token of the macro body.
-    fn push(&mut self, token: Token, space_before: Option<&str>, written: Option<Box<str>>) {
+    fn push(
+        &mut self,
+        token: Token,
+        space_before: Option<&str>,
+        spaced: bool,
+        written: Option<Box<str>>,
+    ) {
         let pending = self.pending.replace(String::new());
         let space_before = join_space([pending.as_deref(), space_before]).map(Into::into);
+        let spaced = std::mem::take(&mut self.pending_spaced) || spaced;
         self.tokens.push_back((
             token,
             Spelling {
                 space_before,
                 written,
                 breaks: 0,
+                spaced,
             },
         ));
     }
 
     /// Substitutes an argument for a parameter of the macro body.
-    fn substitute(&mut self, space_before: Option<&str>, tokens: &[Token], text: &ArgText) {
+    fn substitute(
+        &mut self,
+        space_before: Option<&str>,
+        spaced: bool,
+        tokens: &[Token],
+        text: &ArgText,
+    ) {
         let pending = self.pending.take();
         let mut before = join_space([pending.as_deref(), space_before, Some(&text.leading)]);
+        let spaced_before = std::mem::take(&mut self.pending_spaced) || spaced;
         if tokens.is_empty() {
             self.pending = join_space([before.as_deref(), text.trailing.as_deref()]);
+            self.pending_spaced = spaced_before || text.trailing_spaced;
             return;
         }
         for (j, (token, spelling)) in tokens.iter().zip(&text.spellings).enumerate() {
-            let space_before = match j {
-                0 => before.take().map(Into::into),
-                _ => spelling.space_before.clone(),
+            let (space_before, spaced) = match j {
+                0 => (before.take().map(Into::into), spaced_before),
+                _ => (spelling.space_before.clone(), spelling.spaced),
             };
             self.tokens.push_back((
                 token.clone(),
                 Spelling {
                     space_before,
+                    spaced,
                     ..spelling.clone()
                 },
             ));
         }
         self.pending = text.trailing.as_deref().map(Into::into);
+        self.pending_spaced = text.trailing_spaced;
     }
 
     /// Substitutes all but the first token of an argument, after a paste.
@@ -1833,18 +1946,22 @@ impl ExpansionBuilder {
             self.tokens.push_back((token.clone(), spelling.clone()));
         }
         self.pending = text.trailing.as_deref().map(Into::into);
+        self.pending_spaced = text.trailing_spaced;
     }
 
     /// Adds tokens produced by a `##` paste in place of the removed token.
-    fn extend_pasted(&mut self, pasted: Vec<Token>, space_before: Option<Box<str>>) {
+    fn extend_pasted(&mut self, pasted: Vec<Token>, before: (Option<Box<str>>, bool)) {
+        let (space_before, spaced) = before;
         for (j, token) in pasted.into_iter().enumerate() {
             let spelling = Spelling {
                 space_before: if j == 0 { space_before.clone() } else { None },
+                spaced: j == 0 && spaced,
                 ..Spelling::default()
             };
             self.tokens.push_back((token, spelling));
         }
         self.pending = Some(String::new());
+        self.pending_spaced = false;
     }
 
     /// Replaces each `__LINE__` in the expansion with DreamMaker's line
@@ -1888,10 +2005,10 @@ impl ExpansionBuilder {
         }
     }
 
-    fn pop_back(&mut self) -> (Option<Token>, Option<Box<str>>) {
+    fn pop_back(&mut self) -> (Option<Token>, (Option<Box<str>>, bool)) {
         match self.tokens.pop_back() {
-            Some((token, spelling)) => (Some(token), spelling.space_before),
-            None => (None, None),
+            Some((token, spelling)) => (Some(token), (spelling.space_before, spelling.spaced)),
+            None => (None, (None, false)),
         }
     }
 
@@ -1933,7 +2050,8 @@ impl<'ctx> Iterator for Preprocessor<'ctx> {
                 self.empty_watch = None;
             }
 
-            if let Some(tok) = self.inner_next() {
+            if let Some((tok, _)) = self.include_stack.next_spelled() {
+                self.input_spaced = tok.spaced;
                 if matches!(tok.token, Token::InterpStringEnd(_)) && tok.end.line > tok.start.line {
                     self.context.note_token_end(tok.start, tok.end.line);
                 }

@@ -2442,3 +2442,141 @@ fn local_var_blocks_declare_each_name() {
         },
     );
 }
+
+fn has_error(code: &'static str) -> bool {
+    let mut found = false;
+    with_code(code, |context, _| {
+        found = context
+            .errors()
+            .iter()
+            .any(|e| e.severity() == Severity::Error);
+    });
+    found
+}
+
+#[test]
+fn whitespace_or_a_macro_end_around_a_field_access_is_refused() {
+    let header = "
+/datum/s
+    var/n
+    var/datum/s/d
+    var/list/l
+/proc/g() return new /datum/s
+#define NAME q
+#define CALL(x) x
+#define BODY(x) x?.d
+#define LEN n
+";
+    let accepted = [
+        "return q.n + q:n + q?.n + q?:n",
+        "return q.LEN",
+        "return (NAME).n",
+        "return NAME[1] + NAME++",
+        "return CALL(q) == CALL(q.n)",
+        "return q?.d ?.n",
+        "return q?.d ?:n",
+        "return BODY(q)?.n",
+        "return q ? 1: 2",
+        "return q ? q : 2",
+        "return q ? q :2",
+    ];
+    let refused = [
+        "return q .n",
+        "return q. n",
+        "return q ?.n",
+        "return q?. n",
+        "return q.d ?:n",
+        "return q :n",
+        "return g() .n",
+        "return NAME.n",
+        "return NAME:n",
+        "return NAME?.n",
+        "return CALL(q).n.d",
+        "return q ? q: 2",
+        "return q ? q.n: 2",
+        "return max(q\n        .n, 1)",
+    ];
+    for (body, expected) in accepted
+        .iter()
+        .map(|b| (b, false))
+        .chain(refused.iter().map(|b| (b, true)))
+    {
+        let code: &'static str =
+            Box::leak(format!("{header}/proc/test(datum/s/q)\n    {body}\n").into_boxed_str());
+        assert_eq!(has_error(code), expected, "{body}");
+    }
+}
+
+#[test]
+fn continuations_and_comments_around_a_field_access_are_not_whitespace() {
+    let header = "/datum/s\n    var/n\n    var/datum/s/d\n";
+    for (code, refused) in [
+        (
+            "/proc/test(datum/s/q)\n    return q.d\\\n        .n\n",
+            false,
+        ),
+        ("/proc/test(datum/s/q)\n    return q.d\\\n.n\n", false),
+        ("/proc/test(datum/s/q)\n    return q.\\\n        n\n", false),
+        ("/proc/test(datum/s/q)\n    return q.d/**/.n\n", false),
+        ("/proc/test(datum/s/q)\n    return q.d./**/n\n", false),
+        ("/proc/test(datum/s/q)\n    return q.d /**/.n\n", true),
+        (
+            "/proc/test(datum/s/q)\n    return q.d \\\n        .n\n",
+            true,
+        ),
+        (
+            "#define M(x) x.d\\\n.n\n/proc/test(datum/s/q)\n    return M(q)\n",
+            false,
+        ),
+        (
+            "#define M(x) x.d/* c */.n\n/proc/test(datum/s/q)\n    return M(q)\n",
+            false,
+        ),
+        (
+            "#define M(x) x.d\\\n    .n\n/proc/test(datum/s/q)\n    return M(q)\n",
+            true,
+        ),
+        (
+            "#define M(x) x.d.\\\n    n\n/proc/test(datum/s/q)\n    return M(q)\n",
+            true,
+        ),
+        ("/proc/test(datum/s/q)\n    return q.d\\\n\t:n\n", false),
+        ("/proc/test(datum/s/q)\n    return q.d\\\n :n\n", false),
+        (
+            "#define FM(x) x\n/proc/test(datum/s/q, a)\n    return FM(a ? q\\\n: 1)\n",
+            false,
+        ),
+        (
+            "#define FM(x) x\n/proc/test(datum/s/q, a)\n    return FM(a ? q.d\\\n\t:q)\n",
+            false,
+        ),
+        (
+            "#define FM(x) x\n/proc/test(datum/s/q)\n    return FM(q.d\\\n.n)\n",
+            true,
+        ),
+        (
+            "#define FM(x) x\n/proc/test(datum/s/q)\n    return FM(q.\\\nn)\n",
+            true,
+        ),
+        (
+            "#define M(x) x?/**/.n\n/proc/test(datum/s/q)\n    return M(q)\n",
+            false,
+        ),
+        (
+            "#define M(x) x?\\\n:n\n/proc/test(datum/s/q)\n    return M(q)\n",
+            false,
+        ),
+        (
+            "#define FM(x) x\n/proc/test(datum/s/q)\n    return FM(q?/**/.n)\n",
+            false,
+        ),
+        (
+            "#define FM(x) x\n/proc/test(datum/s/q)\n    return FM(q?\\\n.n)\n",
+            true,
+        ),
+        ("/proc/test(datum/s/q)\n    return q?/**/.n\n", true),
+    ] {
+        let code: &'static str = Box::leak(format!("{header}{code}").into_boxed_str());
+        assert_eq!(has_error(code), refused, "{code}");
+    }
+}

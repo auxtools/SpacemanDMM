@@ -3091,7 +3091,14 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 Token![--] => follow.push(Spanned::new(self.location, Follow::Unary(UnaryOp::PostDecr))),
             } else {
                 let colon_ends_branch = in_ternary && !after_name;
-                match self.follow(&mut belongs_to, &mut typepath_base, in_ternary, colon_ends_branch)? {
+                let after_safe_access = follow.iter().any(|f| f.elem.is_safe());
+                match self.follow(
+                    &mut belongs_to,
+                    &mut typepath_base,
+                    in_ternary,
+                    colon_ends_branch,
+                    after_safe_access,
+                )? {
                     Some(f) => {
                         after_name = matches!(f.elem, Follow::Field(..));
                         follow.push(f);
@@ -3468,6 +3475,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         typepath_base: &mut Option<RelativePath>,
         in_ternary: bool,
         colon_ends_branch: bool,
+        after_safe_access: bool,
     ) -> Status<Spanned<Follow>> {
         let first_location = self.updated_location();
 
@@ -3478,14 +3486,26 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
 
         // follow :: '.' ident arglist?
         self.expected("field access");
+        if self.spaced_field_separator(!colon_ends_branch, after_safe_access) {
+            return try_another();
+        }
+        // In a ternary's first branch, DreamMaker reads a `:` directly after
+        // a name as a field access even when whitespace follows it, so
+        // `a ? b: c` is refused.
+        if in_ternary && !colon_ends_branch {
+            let next = self.peek_n(0);
+            if next.token == Token![:] && !next.spaced {
+                return Err(self.error("unexpected whitespace after `:` in field access"));
+            }
+        }
         let kind = take_match!(self {
-            // TODO: only apply these rules if there is no whitespace around the punctuation
             Token![.] => PropertyAccessKind::Dot,
             Token![CloseColon] if !colon_ends_branch => PropertyAccessKind::Colon,
             Token![?.] => PropertyAccessKind::SafeDot,
             Token![?:] => PropertyAccessKind::SafeColon,
             Token![::] => PropertyAccessKind::Scope,
         } else return try_another());
+        require!(self.field_name_unspaced(kind, after_safe_access));
 
         let mut index_op_loc = self.location;
         let start = self.updated_location();
@@ -3541,18 +3561,62 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         success(Spanned::new(first_location, follow))
     }
 
+    /// Whether the next token is a `.`, `:`, `?.`, or `?:` that whitespace or
+    /// the end of a macro expansion separates from the term before it.
+    /// DreamMaker does not read it as a field access then (`a .b`, `M.b` for
+    /// a macro `M`), and refuses the statement. It does read a separated `?.`
+    /// or `?:` as a field access after an earlier safe access in the chain
+    /// (`a?.b ?.c`).
+    fn spaced_field_separator(&mut self, colon_follows: bool, after_safe_access: bool) -> bool {
+        let next = self.peek_n(0);
+        next.spaced
+            && match next.token {
+                Token![.] => true,
+                Token![?.] | Token![?:] => !after_safe_access,
+                Token![CloseColon] => colon_follows,
+                _ => false,
+            }
+    }
+
+    /// Refuses whitespace between a field access separator and the name after
+    /// it (`a. b`), which DreamMaker refuses.
+    fn field_name_unspaced(
+        &mut self,
+        kind: PropertyAccessKind,
+        after_safe_access: bool,
+    ) -> Status<()> {
+        let safe = matches!(
+            kind,
+            PropertyAccessKind::SafeDot | PropertyAccessKind::SafeColon
+        );
+        if kind != PropertyAccessKind::Scope
+            && !(safe && after_safe_access)
+            && self.peek_n(0).spaced
+        {
+            return Err(self.error(format!(
+                "unexpected whitespace after `{}` in field access",
+                kind.name()
+            )));
+        }
+        SUCCESS
+    }
+
     // TODO: somehow fix the fact that this is basically copy-pasted from
     // follow() above.
     fn field(&mut self, belongs_to: &mut Vec<Ident>, in_ternary: bool) -> Status<Field> {
         self.expected("field access");
+        let colon_follows = !belongs_to.is_empty() || !in_ternary;
+        if self.spaced_field_separator(colon_follows, false) {
+            return try_another();
+        }
         let kind = take_match!(self {
             // follow :: '.' ident
-            // TODO: only apply these rules if there is no whitespace around the punctuation
             Token![.] => PropertyAccessKind::Dot,
-            Token![CloseColon] if !belongs_to.is_empty() || !in_ternary => PropertyAccessKind::Colon,
+            Token![CloseColon] if colon_follows => PropertyAccessKind::Colon,
             Token![?.] => PropertyAccessKind::SafeDot,
             Token![?:] => PropertyAccessKind::SafeColon,
         } else return try_another());
+        require!(self.field_name_unspaced(kind, false));
 
         let mut index_op_loc = self.location;
         let start = self.updated_location();

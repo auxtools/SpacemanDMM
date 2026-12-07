@@ -1424,6 +1424,19 @@ pub enum Follow {
 }
 
 impl Follow {
+    /// Whether this is a safe access (`?.`, `?:`, `?[`, or a call through
+    /// `?.` or `?:`).
+    pub fn is_safe(&self) -> bool {
+        match self {
+            Follow::Index(kind, _) => *kind == ListAccessKind::Safe,
+            Follow::Field(kind, _) | Follow::Call(kind, _, _) => matches!(
+                kind,
+                PropertyAccessKind::SafeDot | PropertyAccessKind::SafeColon
+            ),
+            _ => false,
+        }
+    }
+
     pub fn nameof(&self) -> Option<&str> {
         match self {
             Follow::Field(_, i) => Some(i),

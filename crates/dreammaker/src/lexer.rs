@@ -543,6 +543,10 @@ pub struct LocatedToken {
     ///
     /// `None` for tokens read directly from the source.
     pub next_source: Option<Location>,
+    /// Whether whitespace, a line break, or the end of a macro expansion
+    /// comes directly before this token. DreamMaker does not read `a .b`,
+    /// `a. b`, or `M.b` (where `M` is a macro) as a field access.
+    pub spaced: bool,
 }
 
 impl LocatedToken {
@@ -553,6 +557,7 @@ impl LocatedToken {
             end: start,
             token,
             next_source: None,
+            spaced: false,
         }
     }
 }
@@ -780,6 +785,9 @@ pub(crate) struct Spacing {
     pub(crate) written: String,
     /// Number of line continuations.
     pub(crate) continuations: u32,
+    /// Whether spaces or tabs follow a line continuation. DreamMaker drops
+    /// them in code but keeps them in a macro's body.
+    pub(crate) indented: bool,
 }
 
 impl<'ctx> fmt::Debug for Lexer<'ctx> {
@@ -1413,8 +1421,12 @@ impl<'ctx> Lexer<'ctx> {
                     // DreamMaker drops a continued line's indentation.
                     if skip_newlines == 0 && self.gap.continuations == 0 {
                         self.gap.written.push(ch as char);
+                    } else if skip_newlines < 2 {
+                        self.gap.indented = true;
                     }
-                    self.close_allowed = false;
+                    if skip_newlines != 1 {
+                        self.close_allowed = false;
+                    }
                 },
                 Some(b'\n') if skip_newlines == 2 => {
                     skip_newlines = 1;
@@ -1428,7 +1440,8 @@ impl<'ctx> Lexer<'ctx> {
 
     fn locate(&mut self, start: Location, token: Token) -> LocatedToken {
         let gap = std::mem::take(&mut self.gap);
-        if gap.continuations > 0 || gap.written.contains('\t') {
+        let spaced = !gap.written.is_empty();
+        if gap.continuations > 0 || gap.indented || gap.written.contains('\t') {
             self.context.note_spacing(start, gap);
         }
         let breaks = std::mem::take(&mut self.breaks);
@@ -1440,6 +1453,7 @@ impl<'ctx> Lexer<'ctx> {
             start,
             token,
             next_source: None,
+            spaced,
             end: {
                 let mut loc = self.location();
                 if is_newline {

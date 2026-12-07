@@ -35,6 +35,8 @@ pub struct IndentProcessor<'ctx, I> {
     ///
     /// Doc comments are skipped when finding that token.
     unended: Vec<usize>,
+    /// Whether whitespace or a line break came after the last token.
+    spaced: bool,
 }
 
 impl<'ctx, I> IndentProcessor<'ctx, I>
@@ -58,6 +60,7 @@ where
             after_open_bracket: false,
             eof_yielded: false,
             unended: Vec::new(),
+            spaced: false,
         }
     }
 
@@ -82,8 +85,13 @@ where
         });
     }
 
-    fn real_next(&mut self, read: LocatedToken) {
+    fn real_next(&mut self, mut read: LocatedToken) {
         self.last_input_loc = read.start;
+        if read.token.is_whitespace() {
+            self.spaced = true;
+        } else if !matches!(read.token, Token::DocComment(_)) {
+            read.spaced |= std::mem::take(&mut self.spaced);
+        }
 
         // handle whitespace
         match read.token {
