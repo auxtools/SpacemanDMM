@@ -2658,3 +2658,50 @@ fn continuations_and_comments_around_a_field_access_are_not_whitespace() {
         assert_eq!(has_error(code), refused, "{code}");
     }
 }
+
+#[test]
+fn macro_arguments_take_line_breaks_only_where_dreammaker_joins_them() {
+    let header = "
+#define M1(a) world.log << (a)
+#define M2(a, b) world.log << (a + b)
+#define SHOW(x, y) world.log << \"[x[y]]\"
+#define ASSERT(c, r) if(!(c)) world.log << \"fail: [r || \"none\"]\"
+/proc/f(x) return x
+";
+    let accepted = [
+        "M1(\n            1)",
+        "M1(\n    1)",
+        "M2(1,\n            2)",
+        "M2(1,\n\n            2)",
+        "M2(\n            1,\n            2)",
+        "M1(max(1,\n            2))",
+        "M1(f(1\n            ))",
+        "M1(list(1)[max(1,\n            2)])",
+        "M1(f(list(1)[\n            1]))",
+        "M1(\"[max(1,\n            2)]\")",
+        "SHOW(l,\n1)",
+        "SHOW(l,\n            1)",
+        "ASSERT(l,\n    \"got [l[1]]\")",
+    ];
+    let refused = [
+        "M2(1\n            , 2)",
+        "M1(1\n            )",
+        "M1(1 +\n            2)",
+        "M1(1\n            + 2)",
+        "M1(list(1)[\n            1])",
+        "M1(\"[\n            1]\")",
+        "M2(1,\n            /// doc\n            2)",
+        "ASSERT(l, \"got [l[\n        1]]\")",
+    ];
+    for (call, expected) in accepted
+        .iter()
+        .map(|c| (c, false))
+        .chain(refused.iter().map(|c| (c, true)))
+    {
+        let code: &'static str = Box::leak(
+            format!("{header}/proc/test(list/l)\n    if(l)\n        {call}\n    return 2\n")
+                .into_boxed_str(),
+        );
+        assert_eq!(has_error(code), expected, "{call}");
+    }
+}

@@ -1427,6 +1427,8 @@ impl<'ctx> Preprocessor<'ctx> {
                         let mut this_text = ArgText::default();
                         let mut prev_end = None;
                         let mut parens = 0;
+                        // The `[` and `(` open inside the arguments, `true` for `(`.
+                        let mut open: Vec<bool> = Vec::new();
                         let close = loop {
                             let Some((located, spelling)) = self.include_stack.next_spelled()
                             else {
@@ -1469,9 +1471,44 @@ impl<'ctx> Preprocessor<'ctx> {
                                 },
                                 token => {
                                     match token {
-                                        Token!['('] => parens += 1,
-                                        Token![')'] => parens -= 1,
+                                        Token!['('] => {
+                                            parens += 1;
+                                            open.push(true);
+                                        },
+                                        Token![')'] => {
+                                            parens -= 1;
+                                            open.pop();
+                                        },
+                                        Token!['[']
+                                        | Token![?'[']
+                                        | Token::InterpStringBegin(_) => open.push(false),
+                                        Token![']'] | Token::InterpStringEnd(_) => {
+                                            open.pop();
+                                        },
                                         _ => {},
+                                    }
+                                    // DreamMaker joins a line break directly after the
+                                    // call's `(` or an argument's `,`, and keeps line breaks
+                                    // in parentheses inside an argument. It refuses any
+                                    // other line break in the arguments.
+                                    let line_break = matches!(token, Token!['\n']);
+                                    if line_break && !open.contains(&true) {
+                                        if !open.is_empty() {
+                                            self.context.register_error(DMError::new(
+                                                located.start,
+                                                "unexpected line break inside `[` in macro arguments",
+                                            ));
+                                        } else if this_arg
+                                            .iter()
+                                            .any(|t: &Token| !t.is_whitespace())
+                                        {
+                                            self.context.register_error(DMError::new(
+                                                located.start,
+                                                "unexpected line break inside a macro argument",
+                                            ));
+                                        } else {
+                                            continue;
+                                        }
                                     }
                                     if let Some(joined) = this_arg
                                         .last()
