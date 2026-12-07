@@ -2096,6 +2096,9 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
                     },
                     ForListVar::Place(place) => {
                         self.visit_expression(location, start, None, &mut scoped_locals);
+                        if let (Some(var_type), Some(name)) = (var_type, var.declared_name()) {
+                            self.visit_var(location, var_type, name, None, &mut scoped_locals);
+                        }
                         self.visit_loop_place(location, place, &mut scoped_locals);
                     },
                 }
@@ -2320,15 +2323,11 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
                 }
                 // This quite ugly but DM doesn't let you do for (var/k, var/v)
                 // only the type of the key is taken into account
-                match key {
-                    ForListVar::Name(key) => {
-                        if let Some(var_type) = var_type {
-                            self.visit_var(location, var_type, key, None, &mut scoped_locals);
-                        }
-                    },
-                    ForListVar::Place(place) => {
-                        self.visit_loop_place(location, place, &mut scoped_locals);
-                    },
+                if let (Some(var_type), Some(name)) = (var_type, key.declared_name()) {
+                    self.visit_var(location, var_type, name, None, &mut scoped_locals);
+                }
+                if let ForListVar::Place(place) = key {
+                    self.visit_loop_place(location, place, &mut scoped_locals);
                 }
                 match value {
                     // the "v" in a DM for (var/k, v) statement is essentially typeless.

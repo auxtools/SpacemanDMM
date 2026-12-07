@@ -2274,3 +2274,102 @@ var/gs = 2
         }
     }
 }
+
+#[test]
+fn sized_declarations_in_for_headers_loop_over_an_element() {
+    let place = |var: &ForListVar| match var {
+        ForListVar::Place(Expression::Base { term, follow }) => {
+            assert_eq!(term.elem, Term::Ident("L".into()));
+            assert!(
+                follow
+                    .iter()
+                    .all(|f| matches!(f.elem, Follow::Index(ListAccessKind::Normal, _)))
+            );
+            follow.len()
+        },
+        other => panic!("expected a place, got {other:?}"),
+    };
+    with_code(
+        "
+/proc/f(a)
+/proc/test(list/a)
+    for (var/L[3] in a)
+        return
+    for (var/obj/L[f(9)] as anything in a)
+        return
+    for (var/L[2][3] in a)
+        return
+    for (var/L[3])
+        return
+    for (var/L[3] = 1 to 2)
+        return
+    for (var/L[3] in 1 to 2)
+        return
+    for (var/L[3], w in a)
+        return
+    for (var/L[3] = 5)
+        return
+    for (var/L[3]; L; L = null)
+        return
+",
+        |context, tree| {
+            context.assert_success();
+            let code = tree
+                .root()
+                .get_proc("test")
+                .unwrap()
+                .get()
+                .code
+                .clone()
+                .unwrap();
+            let sizes: Vec<usize> = code[..8]
+                .iter()
+                .map(|s| match &s.elem {
+                    Statement::ForList(f) => {
+                        assert!(f.var_type.is_some());
+                        match &f.var {
+                            ForListVar::Place(Expression::AssignOp { lhs, .. }) => {
+                                place(&ForListVar::Place((**lhs).clone()))
+                            },
+                            var => place(var),
+                        }
+                    },
+                    Statement::ForRange(f) => {
+                        assert!(f.var_type.is_some());
+                        place(&f.var)
+                    },
+                    Statement::ForKeyValue(f) => {
+                        assert!(f.var_type.is_some());
+                        place(&f.key)
+                    },
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            assert_eq!(sizes, [1, 1, 2, 1, 1, 1, 1, 1]);
+            match &code[8].elem {
+                Statement::ForLoop {
+                    init: Some(init), ..
+                } => match &**init {
+                    Statement::Var(var) => {
+                        assert_eq!(var.value, None);
+                        assert_eq!(var.list_sizes.len(), 1);
+                    },
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{other:?}"),
+            }
+        },
+    );
+    let (diagnostics, _) = diagnostics_with(
+        |_| {},
+        "
+/proc/test(list/a)
+    for (var/L[] in a)
+        return
+",
+    );
+    assert!(
+        diagnostics.iter().any(|d| d.contains(" Error ")),
+        "{diagnostics:#?}"
+    );
+}

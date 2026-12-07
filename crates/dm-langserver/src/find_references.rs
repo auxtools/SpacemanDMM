@@ -341,6 +341,9 @@ impl<'o> WalkProc<'o> {
                     },
                     ForListVar::Place(place) => {
                         self.visit_expression(location, start, None);
+                        if let (Some(var_type), Some(name)) = (var_type, var.declared_name()) {
+                            self.visit_var(location, var_type, name, None);
+                        }
                         self.visit_expression(location, place, None);
                     },
                 }
@@ -421,15 +424,11 @@ impl<'o> WalkProc<'o> {
                 if let Some(in_list) = in_list {
                     self.visit_expression(location, in_list, None);
                 }
-                match key {
-                    ForListVar::Name(key) => {
-                        if let Some(var_type) = var_type {
-                            self.visit_var(location, var_type, key, None);
-                        }
-                    },
-                    ForListVar::Place(place) => {
-                        self.visit_expression(location, place, None);
-                    },
+                if let (Some(var_type), Some(name)) = (var_type, key.declared_name()) {
+                    self.visit_var(location, var_type, name, None);
+                }
+                if let ForListVar::Place(place) = key {
+                    self.visit_expression(location, place, None);
                 }
                 match value {
                     // the "v" in a DM for (var/k, v) statement is essentially typeless.

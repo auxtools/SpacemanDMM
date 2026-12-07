@@ -1949,10 +1949,13 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                             // Just... throws an error and pulls some type info if it's there
                             let (var_type, key) = match init {
                                 Some(Statement::Var(var_statement)) => match var_statement.value {
-                                    None => (
-                                        Some(var_statement.var_type),
-                                        ForListVar::Name(var_statement.name),
-                                    ),
+                                    None => {
+                                        let key = self.declared_loop_variable(
+                                            var_statement.name,
+                                            var_statement.list_sizes,
+                                        );
+                                        (Some(var_statement.var_type), key)
+                                    },
                                     _ => return Err(self.error("cannot assign a value to key in a for(key, value) statement")),
                                 },
                                 Some(Statement::Expr(expr)) => match self.loop_variable(expr) {
@@ -1997,13 +2000,21 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 let (var_type, var) = match init {
                     // this is a really terrible way to do this
                     Statement::Var(vs) => match vs.value {
-                        None => (Some(vs.var_type), ForListVar::Name(vs.name)),
+                        None => (
+                            Some(vs.var_type),
+                            self.declared_loop_variable(vs.name, vs.list_sizes),
+                        ),
                         Some(value) => {
+                            let var = self.declared_loop_variable(vs.name, vs.list_sizes);
                             // for(var/a = 1 to
                             if self.exact_ident(ident!("to"))?.is_none() {
+                                let lhs = match var {
+                                    ForListVar::Name(name) => Expression::from(Term::Ident(name)),
+                                    ForListVar::Place(place) => place,
+                                };
                                 let assigned = Expression::AssignOp {
                                     op: AssignOp::Assign,
-                                    lhs: Box::new(Expression::from(Term::Ident(vs.name))),
+                                    lhs: Box::new(lhs),
                                     rhs: Box::new(value),
                                 };
                                 return spanned(require!(self.for_expression(
@@ -2016,7 +2027,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                             return spanned(require!(self.for_range(
                                 RangeKeyword::Assign,
                                 Some(vs.var_type),
-                                ForListVar::Name(vs.name),
+                                var,
                                 None,
                                 value,
                                 rhs
@@ -2357,8 +2368,14 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                     vars.push((self.location, var_type.clone().build(), name.clone()));
                 }
 
+                if in_for && var_suffix.list.iter().any(Option::is_none) {
+                    self.error("list sizes in a `for` statement cannot be empty")
+                        .register(self.context);
+                }
                 let (value, list_sizes) = if let Some(()) = self.exact(Token![=])? {
                     (Some(require!(self.expression())), var_suffix.into_sizes())
+                } else if in_for {
+                    (None, var_suffix.into_sizes())
                 } else {
                     (var_suffix.into_initializer(), Default::default())
                 };
@@ -2424,6 +2441,29 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             let expr = leading!(self.expression());
             success(Statement::Expr(expr))
         }
+    }
+
+    /// The loop variable a `var/` in a `for` statement's header declares.
+    /// DreamMaker reads `var/L[3]` there as declaring `L` and looping over
+    /// the place `L[3]`.
+    fn declared_loop_variable(&self, name: Ident, list_sizes: Box<[Expression]>) -> ForListVar {
+        if list_sizes.is_empty() {
+            return ForListVar::Name(name);
+        }
+        let follow = list_sizes
+            .into_vec()
+            .into_iter()
+            .map(|size| {
+                Spanned::new(
+                    self.location,
+                    Follow::Index(ListAccessKind::Normal, Box::new(size)),
+                )
+            })
+            .collect();
+        ForListVar::Place(Expression::Base {
+            term: Box::new(Spanned::new(self.location, Term::Ident(name))),
+            follow,
+        })
     }
 
     fn loop_variable(&self, expr: Expression) -> Option<ForListVar> {

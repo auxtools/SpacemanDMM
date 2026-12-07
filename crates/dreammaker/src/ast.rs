@@ -1661,7 +1661,10 @@ pub struct VarStatement {
     /// List sizes written after the name that `value` does not hold. With
     /// an initializer, as in `var/L[f()] = list(1)`, DreamMaker evaluates
     /// them after assigning it and discards the list they make. Sizes left
-    /// empty, as in `var/L[][3]`, are omitted.
+    /// empty, as in `var/L[][3]`, are omitted. In a `for` statement's
+    /// header, with an initializer or without, DreamMaker instead declares
+    /// the variable and then uses the place `L[sizes]`: the loop variable
+    /// of `for (var/L[3] in l)`, or the target of `for (var/L[3] = x; ...)`.
     pub list_sizes: Box<[Expression]>,
 }
 
@@ -1731,7 +1734,8 @@ impl ForListVar {
     }
 
     /// The variable a loop with `var_type` declares: the name, or the one
-    /// its expression starts with, as `x` in `for (var/x = 1)`.
+    /// its expression starts with, as `x` in `for (var/x = 1)` or `L` in
+    /// `for (var/L[3] in l)`.
     pub fn declared_name(&self) -> Option<&Ident> {
         let mut expr = match self {
             ForListVar::Name(name) => return Some(name),
