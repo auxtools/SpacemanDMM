@@ -2264,6 +2264,20 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             let expr = require!(self.expression());
             require!(self.statement_terminator());
             spanned(Statement::Del(expr))
+        } else if matches!(self.peek(), Token::Ident(i, _) if *i == ident!("var"))
+            && self.var_block_ahead(1)
+        {
+            // statement :: 'var' ('/' ident)* block
+            self.take();
+            let mut prefix = Vec::new();
+            while let Some(()) = self.exact(Token![/])? {
+                if let Token::Ident(..) = self.peek() {
+                    prefix.push(require!(self.ident()));
+                }
+            }
+            let mut var_stmts = Vec::new();
+            require!(self.var_block(prefix, vars, &mut var_stmts));
+            spanned(Statement::Vars(var_stmts))
         } else {
             let result = leading!(self.simple_statement(false, vars));
 
@@ -2314,6 +2328,136 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         Ok(())
     }
 
+    /// Whether the tokens from the `n`th on are a type path that a block of
+    /// declarations follows (`/datum/t`, or nothing, then an indented block
+    /// or braces), as after `var` in `var/datum/t` and its indented lines.
+    fn var_block_ahead(&mut self, mut n: usize) -> bool {
+        let start = n;
+        loop {
+            match self.peek_n(n).token {
+                Token!['{'] => return true,
+                Token![/] => n += 1,
+                Token::Ident(..) if (n - start) % 2 == 1 => n += 1,
+                _ => return false,
+            }
+        }
+    }
+
+    /// Reads a block of local declarations under `prefix`, such as the
+    /// indented lines after `var/datum/t`, including nested blocks.
+    fn var_block(
+        &mut self,
+        prefix: Vec<Ident>,
+        vars: &mut Vec<(Location, VarType, Ident)>,
+        out: &mut Vec<VarStatement>,
+    ) -> Status<()> {
+        require!(self.exact(Token!['{']));
+        loop {
+            if let Some(()) = self.exact(Token!['}'])? {
+                return SUCCESS;
+            }
+            if let Some(()) = self.exact(Token![;])? {
+                continue;
+            }
+            let type_path_start = self.location();
+            let (_, path) = require!(self.tree_path(true));
+            let mut path: Vec<Ident> = prefix.iter().cloned().chain(path).collect();
+            if let Token!['{'] = self.peek() {
+                require!(self.var_block(path, vars, out));
+                continue;
+            }
+            let Some(name) = path.pop() else {
+                return Err(self.error("`var` must be followed by a name"));
+            };
+            out.push(require!(self.local_var(
+                type_path_start,
+                path,
+                name,
+                false,
+                vars
+            )));
+        }
+    }
+
+    /// Reads the rest of one local declaration after its type path and name:
+    /// list sizes, a value, and an ignored `as` clause.
+    fn local_var(
+        &mut self,
+        type_path_start: Location,
+        tree_path: Vec<Ident>,
+        name: Ident,
+        in_for: bool,
+        vars: &mut Vec<(Location, VarType, Ident)>,
+    ) -> Status<VarStatement> {
+        let mut var_type = tree_path.into_iter().collect::<VarTypeBuilder>();
+        if var_type.flags.is_tmp() {
+            DMError::new(type_path_start, "var/tmp has no effect here")
+                .with_severity(Severity::Warning)
+                .with_errortype("tmp_no_effect")
+                .register(self.context);
+        }
+        if var_type.flags.is_final() {
+            DMError::new(type_path_start, "var/final has no effect here")
+                .with_severity(Severity::Warning)
+                .with_errortype("final_no_effect")
+                .register(self.context);
+        }
+        if var_type.flags.is_private() {
+            DMError::new(
+                type_path_start,
+                "var/SpacemanDMM_private has no effect here",
+            )
+            .with_errortype("private_var")
+            .with_severity(Severity::Warning)
+            .register(self.context);
+        }
+        if var_type.flags.is_protected() {
+            DMError::new(
+                type_path_start,
+                "var/SpacemanDMM_protected has no effect here",
+            )
+            .with_errortype("protected_var")
+            .with_severity(Severity::Warning)
+            .register(self.context);
+        }
+        let var_suffix = require!(self.var_suffix());
+        var_type.suffix(&var_suffix);
+
+        if self.annotations.is_some() {
+            vars.push((self.location, var_type.clone().build(), name.clone()));
+        }
+
+        if in_for && var_suffix.list.iter().any(Option::is_none) {
+            self.error("list sizes in a `for` statement cannot be empty")
+                .register(self.context);
+        }
+        let (value, list_sizes) = if let Some(()) = self.exact(Token![=])? {
+            (Some(require!(self.expression())), var_suffix.into_sizes())
+        } else if in_for {
+            (None, var_suffix.into_sizes())
+        } else {
+            (var_suffix.into_initializer(), Default::default())
+        };
+        let (input_types, in_list) = if !in_for {
+            require!(self.input_specifier(false))
+        } else {
+            (None, None)
+        };
+        if input_types.is_some() || in_list.is_some() {
+            self.error("`as` clause has no effect on local variables")
+                .with_severity(Severity::Warning)
+                .with_errortype("as_local_var")
+                .register(self.context);
+        }
+
+        success(VarStatement {
+            var_type: var_type.build(),
+            name,
+            value,
+            list_sizes,
+        })
+    }
+
     // Single-line statements. Can appear in for loops. Followed by a semicolon.
     fn simple_statement(
         &mut self,
@@ -2329,74 +2473,13 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 let Some(name) = tree_path.pop() else {
                     return Err(self.error("`var` must be followed by a name"));
                 };
-
-                let mut var_type = tree_path.into_iter().collect::<VarTypeBuilder>();
-                if var_type.flags.is_tmp() {
-                    DMError::new(type_path_start, "var/tmp has no effect here")
-                        .with_severity(Severity::Warning)
-                        .with_errortype("tmp_no_effect")
-                        .register(self.context);
-                }
-                if var_type.flags.is_final() {
-                    DMError::new(type_path_start, "var/final has no effect here")
-                        .with_severity(Severity::Warning)
-                        .with_errortype("final_no_effect")
-                        .register(self.context);
-                }
-                if var_type.flags.is_private() {
-                    DMError::new(
-                        type_path_start,
-                        "var/SpacemanDMM_private has no effect here",
-                    )
-                    .with_errortype("private_var")
-                    .with_severity(Severity::Warning)
-                    .register(self.context);
-                }
-                if var_type.flags.is_protected() {
-                    DMError::new(
-                        type_path_start,
-                        "var/SpacemanDMM_protected has no effect here",
-                    )
-                    .with_errortype("protected_var")
-                    .with_severity(Severity::Warning)
-                    .register(self.context);
-                }
-                let var_suffix = require!(self.var_suffix());
-                var_type.suffix(&var_suffix);
-
-                if self.annotations.is_some() {
-                    vars.push((self.location, var_type.clone().build(), name.clone()));
-                }
-
-                if in_for && var_suffix.list.iter().any(Option::is_none) {
-                    self.error("list sizes in a `for` statement cannot be empty")
-                        .register(self.context);
-                }
-                let (value, list_sizes) = if let Some(()) = self.exact(Token![=])? {
-                    (Some(require!(self.expression())), var_suffix.into_sizes())
-                } else if in_for {
-                    (None, var_suffix.into_sizes())
-                } else {
-                    (var_suffix.into_initializer(), Default::default())
-                };
-                let (input_types, in_list) = if !in_for {
-                    require!(self.input_specifier(false))
-                } else {
-                    (None, None)
-                };
-                if input_types.is_some() || in_list.is_some() {
-                    self.error("`as` clause has no effect on local variables")
-                        .with_severity(Severity::Warning)
-                        .with_errortype("as_local_var")
-                        .register(self.context);
-                }
-
-                var_stmts.push(VarStatement {
-                    var_type: var_type.build(),
+                var_stmts.push(require!(self.local_var(
+                    type_path_start,
+                    tree_path,
                     name,
-                    value,
-                    list_sizes,
-                });
+                    in_for,
+                    vars
+                )));
                 if in_for || self.exact(Token![,])?.is_none() {
                     break;
                 }

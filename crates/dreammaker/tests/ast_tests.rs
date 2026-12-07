@@ -2373,3 +2373,72 @@ fn sized_declarations_in_for_headers_loop_over_an_element() {
         "{diagnostics:#?}"
     );
 }
+
+#[test]
+fn local_var_blocks_declare_each_name() {
+    with_code(
+        "
+/datum/t
+/proc/test()
+    var
+        a
+        b = 2
+        datum/t/c
+        datum/t
+            d
+        e[3]
+    var/static
+        f = 1
+    var {g; h}
+    var/
+        i
+    if (1)
+        var/datum
+            j
+",
+        |context, tree| {
+            context.assert_success();
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            let mut declared = vec![];
+            for statement in code.iter() {
+                let vars = match &statement.elem {
+                    Statement::Vars(vars) => vars.clone(),
+                    Statement::If { arms, .. } => match &arms[0].1[0].elem {
+                        Statement::Vars(vars) => vars.clone(),
+                        other => panic!("expected var block, got {other:?}"),
+                    },
+                    other => panic!("expected var block, got {other:?}"),
+                };
+                for var in vars {
+                    declared.push(format!(
+                        "{} {}{}{}",
+                        var.name,
+                        var.var_type.type_path,
+                        if var.var_type.flags.is_static() {
+                            " static"
+                        } else {
+                            ""
+                        },
+                        if var.value.is_some() { " =" } else { "" },
+                    ));
+                }
+            }
+            assert_eq!(
+                declared,
+                [
+                    "a ",
+                    "b  =",
+                    "c /datum/t",
+                    "d /datum/t",
+                    "e /list =",
+                    "f  static =",
+                    "g ",
+                    "h ",
+                    "i ",
+                    "j /datum",
+                ]
+            );
+        },
+    );
+}
