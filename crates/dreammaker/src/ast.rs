@@ -1788,8 +1788,20 @@ pub struct ForKeyValueStatement {
     pub block: Block,
 }
 
+/// How a range loop introduces its range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, GetSize)]
+pub enum RangeKeyword {
+    /// `for (x = 1 to 3)`
+    Assign,
+    /// `for (x in 1 to 3)`
+    In,
+}
+
 #[derive(Debug, Clone, PartialEq, GetSize)]
 pub struct ForRangeStatement {
+    /// DreamMaker compiles the two forms differently when the loop
+    /// variable uses safe access (`?.`, `?:`, or `?[`).
+    pub keyword: RangeKeyword,
     pub var_type: Option<VarType>,
     pub var: ForListVar,
     /// The `as` types written before `in`, as in `for (x as num in 1 to 3)`.

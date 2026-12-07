@@ -320,6 +320,7 @@ impl<'o> WalkProc<'o> {
             },
             Statement::ForRange(for_range) => {
                 let ForRangeStatement {
+                    keyword: _,
                     var_type,
                     var,
                     input_type: _,

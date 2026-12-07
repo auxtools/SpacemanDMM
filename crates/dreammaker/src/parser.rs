@@ -2000,6 +2000,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                             }
                             let rhs = require!(self.expression());
                             return spanned(require!(self.for_range(
+                                RangeKeyword::Assign,
                                 Some(vs.var_type),
                                 ForListVar::Name(vs.name),
                                 None,
@@ -2030,7 +2031,14 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                             return Err(self.error("for-list must start with variable"));
                         };
                         let to_rhs = require!(self.expression());
-                        return spanned(require!(self.for_range(None, var, None, *rhs, to_rhs)));
+                        return spanned(require!(self.for_range(
+                            RangeKeyword::Assign,
+                            None,
+                            var,
+                            None,
+                            *rhs,
+                            to_rhs
+                        )));
                     },
                     Statement::Expr(Expression::BinaryOp {
                         op: BinaryOp::In,
@@ -2046,9 +2054,14 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                                 lhs,
                                 rhs,
                             } => {
-                                return spanned(require!(
-                                    self.for_range(None, var, None, *lhs, *rhs)
-                                ));
+                                return spanned(require!(self.for_range(
+                                    RangeKeyword::In,
+                                    None,
+                                    var,
+                                    None,
+                                    *lhs,
+                                    *rhs
+                                )));
                             },
                             rhs => {
                                 // I love code duplication, don't you?
@@ -2099,9 +2112,14 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                     let value = require!(self.expression());
                     if let Some(()) = self.exact_ident(ident!("to"))? {
                         let rhs = require!(self.expression());
-                        return spanned(require!(
-                            self.for_range(var_type, var, input_type, value, rhs)
-                        ));
+                        return spanned(require!(self.for_range(
+                            RangeKeyword::In,
+                            var_type,
+                            var,
+                            input_type,
+                            value,
+                            rhs
+                        )));
                     }
                     Some(value)
                 } else {
@@ -2434,6 +2452,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
     // This... isn't a boxed local, it's method arguments. Clippy??
     fn for_range(
         &mut self,
+        keyword: RangeKeyword,
         var_type: Option<VarType>,
         var: ForListVar,
         input_type: Option<InputType>,
@@ -2450,6 +2469,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         require!(self.exact(Token![')']));
         // {...}
         success(Statement::ForRange(Box::new(ForRangeStatement {
+            keyword,
             var_type,
             var,
             input_type,

@@ -2071,3 +2071,46 @@ fn for_loops_over_any_expression_without_a_list() {
         }
     }
 }
+
+#[test]
+fn range_loops_record_their_keyword() {
+    with_code(
+        "
+/datum/w
+    var/y
+/proc/test(datum/w/a, x)
+    for (var/i = 1 to 3)
+        return
+    for (var/i in 1 to 3)
+        return
+    for (x = 1 to 3 step 2)
+        return
+    for (x in 1 to 3)
+        return
+    for (a?.y = 1 to 3)
+        return
+    for (a?.y in 1 to 3 step 2)
+        return
+",
+        |context, tree| {
+            context.assert_success();
+            let code = tree
+                .root()
+                .get_proc("test")
+                .unwrap()
+                .get()
+                .code
+                .clone()
+                .unwrap();
+            let keywords: Vec<_> = code
+                .iter()
+                .map(|s| match &s.elem {
+                    Statement::ForRange(range) => range.keyword,
+                    other => panic!("expected a range loop, got {other:?}"),
+                })
+                .collect();
+            use RangeKeyword::*;
+            assert_eq!(keywords, [Assign, In, Assign, In, Assign, In]);
+        },
+    );
+}
