@@ -310,15 +310,11 @@ impl<'o> WalkProc<'o> {
                 if let Some(in_list) = in_list {
                     self.visit_expression(location, in_list, None);
                 }
-                match var {
-                    ForListVar::Name(name) => {
-                        if let Some(var_type) = var_type {
-                            self.visit_var(location, var_type, name, None);
-                        }
-                    },
-                    ForListVar::Place(place) => {
-                        self.visit_expression(location, place, None);
-                    },
+                if let (Some(var_type), Some(name)) = (var_type, var.declared_name()) {
+                    self.visit_var(location, var_type, name, None);
+                }
+                if let ForListVar::Place(place) = var {
+                    self.visit_expression(location, place, None);
                 }
                 self.visit_block(block);
             },

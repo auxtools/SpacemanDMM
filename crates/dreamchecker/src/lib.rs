@@ -2056,15 +2056,11 @@ impl<'o, 's> AnalyzeProc<'o, 's> {
                         },
                     }
                 }
-                match var {
-                    ForListVar::Name(name) => {
-                        if let Some(var_type) = var_type {
-                            self.visit_var(location, var_type, name, None, &mut scoped_locals);
-                        }
-                    },
-                    ForListVar::Place(place) => {
-                        self.visit_loop_place(location, place, &mut scoped_locals);
-                    },
+                if let (Some(var_type), Some(name)) = (var_type, var.declared_name()) {
+                    self.visit_var(location, var_type, name, None, &mut scoped_locals);
+                }
+                if let ForListVar::Place(place) = var {
+                    self.visit_loop_place(location, place, &mut scoped_locals);
                 }
                 let mut state = self.visit_block(block, &mut scoped_locals, false);
                 state.end_loop();

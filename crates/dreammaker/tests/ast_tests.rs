@@ -2003,3 +2003,71 @@ fn macros_that_spell_a_negative_number_are_literal_loop_variables() {
         assert_eq!(refused, wanted, "for ({header}): {diagnostics:#?}");
     }
 }
+
+#[test]
+fn for_loops_over_any_expression_without_a_list() {
+    let accepted = [
+        "a + 1",
+        "1 + 1",
+        "\"a\" + \"b\"",
+        "a ? 1 : 2",
+        "a == 1",
+        "a && b",
+        "a = 1",
+        "a += 1",
+        "a.y = 1",
+        "a + f(1)",
+        "a to b",
+        "a + 1 to 3",
+        "var/x = 1",
+        "var/x to 3",
+        "a < 3",
+    ];
+    let refused = [
+        "a + 1 as num",
+        "a + 1 in list(1)",
+        "a + 1 in 1 to 3",
+        "a + 1 = 1 to 3",
+        "a || b in list(1)",
+        "1",
+        "-1",
+    ];
+    for (header, wanted) in accepted
+        .iter()
+        .map(|h| (h, false))
+        .chain(refused.iter().map(|h| (h, true)))
+    {
+        let code = format!(
+            "
+/datum/w
+    var/y
+/proc/f(a)
+/proc/test(datum/w/a, b)
+    for ({header})
+        return
+"
+        );
+        let (diagnostics, tree) = diagnostics_with(|_| {}, Box::leak(code.into_boxed_str()));
+        let refused = diagnostics.iter().any(|d| d.contains(" Error "));
+        assert_eq!(refused, wanted, "for ({header}): {diagnostics:#?}");
+        if !wanted {
+            let code = tree
+                .root()
+                .get_proc("test")
+                .unwrap()
+                .get()
+                .code
+                .clone()
+                .unwrap();
+            match &code[0].elem {
+                Statement::ForList(f) => {
+                    assert!(f.in_list.is_none() && f.input_type.is_none(), "{f:?}");
+                    if header.starts_with("var/") {
+                        assert_eq!(f.var.declared_name().map(|n| n.as_str()), Some("x"));
+                    }
+                },
+                other => panic!("for ({header}): {other:?}"),
+            }
+        }
+    }
+}

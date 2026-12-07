@@ -1986,7 +1986,18 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                         None => (Some(vs.var_type), ForListVar::Name(vs.name)),
                         Some(value) => {
                             // for(var/a = 1 to
-                            require!(self.exact_ident(ident!("to")));
+                            if self.exact_ident(ident!("to"))?.is_none() {
+                                let assigned = Expression::AssignOp {
+                                    op: AssignOp::Assign,
+                                    lhs: Box::new(Expression::from(Term::Ident(vs.name))),
+                                    rhs: Box::new(value),
+                                };
+                                return spanned(require!(self.for_expression(
+                                    Some(vs.var_type),
+                                    assigned,
+                                    key_input_type
+                                )));
+                            }
                             let rhs = require!(self.expression());
                             return spanned(require!(self.for_range(
                                 Some(vs.var_type),
@@ -2003,10 +2014,21 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                         rhs,
                     }) => {
                         // for(a = 1 to
+                        if self.exact_ident(ident!("to"))?.is_none() {
+                            let assigned = Expression::AssignOp {
+                                op: AssignOp::Assign,
+                                lhs,
+                                rhs,
+                            };
+                            return spanned(require!(self.for_expression(
+                                None,
+                                assigned,
+                                key_input_type
+                            )));
+                        }
                         let Some(var) = self.loop_variable(*lhs) else {
                             return Err(self.error("for-list must start with variable"));
                         };
-                        require!(self.exact_ident(ident!("to")));
                         let to_rhs = require!(self.expression());
                         return spanned(require!(self.for_range(None, var, None, *rhs, to_rhs)));
                     },
@@ -2042,12 +2064,28 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                         }
                     },
                     // DreamMaker assigns each item to any place, such as `a.b` or `a::b`.
-                    Statement::Expr(expr) => match self.loop_variable(expr) {
-                        Some(var) => (None, var),
-                        None => return Err(self.error("for-list must start with variable")),
+                    Statement::Expr(expr @ Expression::Base { .. }) => {
+                        match self.loop_variable(expr) {
+                            Some(var) => (None, var),
+                            None => return Err(self.error("for-list must start with variable")),
+                        }
+                    },
+                    Statement::Expr(expr) => {
+                        return spanned(require!(self.for_expression(None, expr, key_input_type)));
                     },
                     _ => return Err(self.error("for-list must start with variable")),
                 };
+
+                if key_input_type.is_none()
+                    && matches!(self.peek(), Token::Ident(i, _) if *i == ident!("to"))
+                {
+                    // for(a to b)
+                    let lhs = match var {
+                        ForListVar::Name(name) => Expression::from(Term::Ident(name)),
+                        ForListVar::Place(place) => place,
+                    };
+                    return spanned(require!(self.for_expression(var_type, lhs, None)));
+                }
 
                 let input_type = if let Some(()) = self.exact_ident(ident!("as"))? {
                     // for(var/a as obj
@@ -2359,6 +2397,36 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         ForListVar::from_expression(expr, |minus, number| {
             self.context.is_negative_literal(minus, number)
         })
+    }
+
+    /// A `for (EXPR)` with no list, over an expression that is not a loop
+    /// variable, such as `a + 1` or `a = 1`. DreamMaker compiles no code for
+    /// it, but still declares a `var/` it starts with.
+    fn for_expression(
+        &mut self,
+        var_type: Option<VarType>,
+        expr: Expression,
+        input_type: Option<InputType>,
+    ) -> Status<Statement> {
+        let mut expr = expr;
+        if input_type.is_none() && self.exact_ident(ident!("to"))?.is_some() {
+            expr = Expression::BinaryOp {
+                op: BinaryOp::To,
+                lhs: Box::new(expr),
+                rhs: Box::new(require!(self.expression())),
+            };
+        }
+        if input_type.is_some() || self.peek() != &Token![')'] {
+            return Err(self.error("for-list must start with variable"));
+        }
+        self.take();
+        success(Statement::ForList(Box::new(ForListStatement {
+            var_type,
+            var: ForListVar::Place(expr),
+            input_type: None,
+            in_list: None,
+            block: require!(self.block()),
+        })))
     }
 
     // for(var/a = 1 to 20

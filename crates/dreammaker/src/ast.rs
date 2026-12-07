@@ -1689,7 +1689,10 @@ pub enum ForListVar {
     /// A variable by name, declared by the loop when `var_type` is set.
     Name(Ident),
     /// Any other expression, such as `a.b`, `a::b`, or `l[1]`. DreamMaker
-    /// assigns each item to it as it would with `=`.
+    /// assigns each item to it as it would with `=`. In a `for (EXPR)` with
+    /// no list, it may be any expression but a literal, such as `a + 1` or
+    /// `a = 1`, and DreamMaker compiles no code for one that is not a
+    /// variable or field chain.
     Place(Expression),
 }
 
@@ -1714,6 +1717,25 @@ impl ForListVar {
             Expression::Base { .. } if is_literal_variable(&expr, &negative_literal) => None,
             Expression::Base { .. } => Some(ForListVar::Place(expr)),
             _ => None,
+        }
+    }
+
+    /// The variable a loop with `var_type` declares: the name, or the one
+    /// its expression starts with, as `x` in `for (var/x = 1)`.
+    pub fn declared_name(&self) -> Option<&Ident> {
+        let mut expr = match self {
+            ForListVar::Name(name) => return Some(name),
+            ForListVar::Place(place) => place,
+        };
+        loop {
+            expr = match expr {
+                Expression::Base { term, .. } => match &term.elem {
+                    Term::Ident(name) => return Some(name),
+                    _ => return None,
+                },
+                Expression::BinaryOp { lhs, .. } | Expression::AssignOp { lhs, .. } => lhs,
+                Expression::TernaryOp { cond, .. } => cond,
+            };
         }
     }
 
