@@ -495,6 +495,9 @@ pub(crate) fn evaluate_all(context: &Context, tree: &mut ObjectTree) {
     for ty in tree.node_indices() {
         let keys: Vec<Ident> = tree[ty].vars.keys().cloned().collect();
         for key in keys {
+            if key.as_str() == "parent_type" && tree[ty].path == "/world" {
+                continue; // DreamMaker accepts and ignores it
+            }
             if !tree[ty].get_var_declaration(&key, tree).is_none_or(|x| {
                 x.var_type.is_const_evaluable()
                     && (x.var_type.flags.is_const() || ty != TypeIndex::new(0))

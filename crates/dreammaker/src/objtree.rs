@@ -999,8 +999,10 @@ impl ObjectTreeBuilder {
                 // - setting datum/parent_type infinite loops the compiler;
                 // - setting world/parent_type compiles but has no runtime effect.
 
-                // Here, let's try to error if anything is set.
-                if let Some(var) = self.inner[type_idx].vars.get("parent_type") {
+                // Here, error on the ones DreamMaker refuses.
+                if let Some(var) = self.inner[type_idx].vars.get("parent_type")
+                    && path != "/world"
+                {
                     // This check won't catch invalid redeclarations like `/datum/var/parent_type`, but that's fine for now.
                     if var.value.expression.is_some() {
                         context.register_error(DMError::new(

@@ -111,3 +111,34 @@ fn parent_types_without_a_cycle_are_kept() {
     assert_eq!(parent(&tree, "/atom/movable"), "/turf");
     assert_eq!(parent(&tree, "/datum/q/x"), "/datum/y");
 }
+
+#[test]
+fn world_parent_type_is_accepted_and_ignored() {
+    let (context, tree) = parse(
+        "
+/world
+    parent_type = /datum
+",
+    );
+    assert_eq!(errors(&context), Vec::<String>::new());
+    assert!(tree.expect("/world").parent_type().unwrap().is_root());
+}
+
+#[test]
+fn parent_type_on_list_and_savefile_is_refused() {
+    let (context, _) = parse(
+        "
+/list
+    parent_type = /datum
+/savefile
+    parent_type = /datum
+",
+    );
+    assert_eq!(
+        errors(&context),
+        [
+            "2: not allowed to change /list/parent_type",
+            "4: not allowed to change /savefile/parent_type",
+        ]
+    );
+}
