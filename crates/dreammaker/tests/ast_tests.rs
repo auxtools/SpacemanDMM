@@ -911,6 +911,41 @@ fn for_ranges_keep_their_type_clause() {
 }
 
 #[test]
+fn for_loops_over_other_expressions_parse_as_places() {
+    with_code(
+        "
+#define N 1
+#define M(x) x
+/proc/test(a)
+    for (\"s[a]\")
+        return
+    for (-a)
+        return
+    for (-\"s\")
+        return
+    for (- 1)
+        return
+    for (-N)
+        return
+    for (M(-)1)
+        return
+",
+        |context, tree| {
+            context.assert_success();
+            let proc = tree.root().get_proc("test").unwrap();
+            let code = proc.get().code.as_ref().unwrap();
+            for statement in code.iter() {
+                assert!(
+                    matches!(&statement.elem, Statement::ForList(f) if matches!(f.var, ForListVar::Place(_))),
+                    "{:?}",
+                    statement.elem
+                );
+            }
+        },
+    );
+}
+
+#[test]
 fn for_loop_operators_still_need_a_variable() {
     with_code(
         "
@@ -925,6 +960,27 @@ fn for_loop_operators_still_need_a_variable() {
 /proc/assigned_range(datum/w/a)
     for (a + 1 = 1 to 3)
         return
+/proc/literal_in_list()
+    for (0 in list(5))
+        return
+/proc/literal_in_range()
+    for (\"x\" = 1 to 3)
+        return
+/proc/literal_key()
+    for (/datum, b in list(5))
+        return
+/proc/parenthesized_literal()
+    for ((1))
+        return
+/proc/parenthesized_string()
+    for ((\"s\") in list(5))
+        return
+/proc/negative_number()
+    for (-1)
+        return
+/proc/negative_float_in_range()
+    for (-1.5 = 1 to 3)
+        return
 ",
         |context, _| {
             let errors: Vec<_> = context
@@ -932,7 +988,7 @@ fn for_loop_operators_still_need_a_variable() {
                 .iter()
                 .map(|e| e.description().to_owned())
                 .collect();
-            assert_eq!(errors.len(), 3, "{errors:?}");
+            assert_eq!(errors.len(), 10, "{errors:?}");
             assert!(
                 errors
                     .iter()

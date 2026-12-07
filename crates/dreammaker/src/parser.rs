@@ -1965,7 +1965,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                         rhs,
                     }) => {
                         // for(a = 1 to
-                        let Some(var) = ForListVar::from_expression(*lhs) else {
+                        let Some(var) = self.loop_variable(*lhs) else {
                             return Err(self.error("for-list must start with variable"));
                         };
                         require!(self.exact_ident(ident!("to")));
@@ -1977,7 +1977,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                         lhs,
                         rhs,
                     }) => {
-                        let Some(var) = ForListVar::from_expression(*lhs) else {
+                        let Some(var) = self.loop_variable(*lhs) else {
                             return Err(self.error("for-list must start with variable"));
                         };
                         match *rhs {
@@ -2004,7 +2004,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                         }
                     },
                     // DreamMaker assigns each item to any place, such as `a.b` or `a::b`.
-                    Statement::Expr(expr) => match ForListVar::from_expression(expr) {
+                    Statement::Expr(expr) => match self.loop_variable(expr) {
                         Some(var) => (None, var),
                         None => return Err(self.error("for-list must start with variable")),
                     },
@@ -2306,6 +2306,10 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             let expr = leading!(self.expression());
             success(Statement::Expr(expr))
         }
+    }
+
+    fn loop_variable(&self, expr: Expression) -> Option<ForListVar> {
+        ForListVar::from_expression(expr, |at| self.context.is_expansion(at))
     }
 
     // for(var/a = 1 to 20

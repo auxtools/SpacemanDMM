@@ -1320,6 +1320,7 @@ impl<'ctx> Preprocessor<'ctx> {
                         if let Some(at) = used_at {
                             self.empty_watch = Some((at, self.output_count));
                         }
+                        self.context.note_expansion(self.last_input_loc);
                         self.include_stack.stack.push(Include::Expansion {
                             //name: ident.to_owned(),
                             tokens: subst.into_iter().zip(spelled(spelling)).collect(),
@@ -1579,6 +1580,7 @@ impl<'ctx> Preprocessor<'ctx> {
                             }
                         }
                         expansion.number_lines(close_line);
+                        self.context.note_expansion(location);
                         self.include_stack.stack.push(Include::Expansion {
                             //name: ident.to_owned(),
                             tokens: expansion.tokens,

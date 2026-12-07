@@ -63,6 +63,8 @@ pub struct Context {
     expansions_at_closing_line: Cell<bool>,
     /// See [`Context::first_macro_start`].
     macro_starts: RefCell<std::collections::BTreeSet<Location>>,
+    /// See [`Context::is_expansion`].
+    expansions: RefCell<std::collections::BTreeSet<Location>>,
     /// Start locations of preprocessor directives.
     directives: RefCell<std::collections::BTreeSet<Location>>,
     /// End lines of multiline tokens, indexed by start location.
@@ -487,6 +489,16 @@ impl Context {
         self.macro_starts.borrow().range(range).next().copied()
     }
 
+    /// Records the location given to the tokens of a macro expansion.
+    pub(crate) fn note_expansion(&self, at: Location) {
+        self.expansions.borrow_mut().insert(at);
+    }
+
+    /// Returns whether tokens at `at` come from a macro expansion.
+    pub fn is_expansion(&self, at: Location) -> bool {
+        self.expansions.borrow().contains(&at)
+    }
+
     /// Records the end line of a multiline token.
     pub(crate) fn note_token_end(&self, start: Location, line: u32) {
         self.token_ends.borrow_mut().insert(start, line);
@@ -543,6 +555,7 @@ impl Context {
         forget(&mut self.spacings.borrow_mut(), range.clone());
         forget(&mut self.token_breaks.borrow_mut(), range.clone());
         forget_set(&mut self.macro_starts.borrow_mut(), range.clone());
+        forget_set(&mut self.expansions.borrow_mut(), range.clone());
         forget_set(&mut self.directives.borrow_mut(), range);
     }
 
