@@ -375,6 +375,9 @@ pub struct Parser<'ctx, 'an, 'inp> {
     /// Whether a `catch` parameter is being read, where a `var/`
     /// declaration can stand for a term.
     in_catch_parameter: bool,
+    /// Whether the next argument list is inside a ternary's first branch,
+    /// for [`Context::set_pre_1646_ternary_waits`].
+    in_ternary_arguments: bool,
     /// The root types a definition named before the proc body being read,
     /// such as `datum` after `/datum/t`. See `catch_var`.
     named_root_types: Vec<Ident>,
@@ -438,6 +441,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             in_body: false,
             after_body: None,
             in_catch_parameter: false,
+            in_ternary_arguments: false,
             named_root_types: Vec::new(),
             next_lines: Vec::new(),
             last_taken: Location::UNKNOWN,
@@ -2810,6 +2814,12 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         }
     }
 
+    /// Whether a ternary still waits for its `:` inside parentheses, given
+    /// whether it waits outside them.
+    fn ternary_waits_in_parentheses(&self, in_ternary: bool) -> bool {
+        in_ternary && self.context.pre_1646_ternary_waits()
+    }
+
     /// How far the `in` list of `input()` or `locate()` reaches. In a `catch`
     /// parameter it stops before another `in`, as in DreamMaker, which then
     /// refuses `catch(var/e = locate() in L in L)`.
@@ -3199,6 +3209,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         self.expected("literal");
         self.expected("variable");
         self.expected("proc call");
+        self.in_ternary_arguments = in_ternary;
         if self.in_catch_parameter
             && matches!(self.peek(), Token::Ident(i, _) if *i == ident!("var"))
             && matches!(
@@ -3487,7 +3498,8 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                     }
                     Term::Omitted
                 } else {
-                    let expr = require!(self.expression());
+                    let in_ternary = self.ternary_waits_in_parentheses(in_ternary);
+                    let expr = require!(self.expression_ex(None, in_ternary));
                     require!(self.exact(Token![')']));
                     Term::Expr(Box::new(expr))
                 }
@@ -3625,6 +3637,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         };
         let end = self.updated_location();
 
+        self.in_ternary_arguments = in_ternary;
         let follow = match self.arguments(belongs_to, &ident)? {
             Some(args) => {
                 *typepath_base = None;
@@ -3747,6 +3760,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
 
     /// a parenthesized, comma-separated list of expressions
     fn arguments(&mut self, parents: &[Ident], proc: &Ident) -> Status<Box<[Expression]>> {
+        let in_ternary = self.ternary_waits_in_parentheses(self.in_ternary_arguments);
         leading!(self.exact(Token!['(']));
         let start = self.location;
 
@@ -3777,7 +3791,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 break Err(self.parse_error());
             }
             let arg_start = self.location;
-            let result = self.expression();
+            let result = self.expression_ex(None, in_ternary);
             self.annotate(arg_start, || Annotation::ProcArgument(arguments.len()));
             match self.require(result) {
                 Ok(expr) => {

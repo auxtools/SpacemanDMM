@@ -67,6 +67,8 @@ pub struct Context {
     pre_1685_type_defaults: Cell<bool>,
     /// See [`Context::set_pre_1682_empty_parens`].
     pre_1682_empty_parens: Cell<bool>,
+    /// See [`Context::set_pre_1646_ternary_waits`].
+    pre_1646_ternary_waits: Cell<bool>,
     /// See [`Context::first_macro_start`].
     macro_starts: RefCell<std::collections::BTreeSet<Location>>,
     /// See [`Context::is_expansion`].
@@ -235,6 +237,24 @@ impl Context {
     /// introduced in BYOND 516.1685.
     pub fn pre_1685_type_defaults(&self) -> bool {
         self.pre_1685_type_defaults.get()
+    }
+
+    /// Sets whether a ternary waiting for its `:` keeps waiting inside
+    /// parentheses, call arguments, and `list()` entries, as on BYOND builds
+    /// before 515.1646.
+    ///
+    /// While it waits, a `:` directly after a literal, a call, or a list index
+    /// ends the ternary's first branch instead of starting a field access, so
+    /// those builds refuse `a ? max("x":len, 1) : 2`. Disabled by default,
+    /// which follows 515.1646.
+    pub fn set_pre_1646_ternary_waits(&self, enabled: bool) {
+        self.pre_1646_ternary_waits.set(enabled);
+    }
+
+    /// Returns whether a waiting ternary keeps waiting inside parentheses, as
+    /// before BYOND 515.1646.
+    pub fn pre_1646_ternary_waits(&self) -> bool {
+        self.pre_1646_ternary_waits.get()
     }
 
     /// Returns how many proc bodies the parser has read with this context.

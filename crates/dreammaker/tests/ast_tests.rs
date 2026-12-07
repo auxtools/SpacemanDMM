@@ -2851,3 +2851,50 @@ fn string_embed_line_breaks_in_braces_follow_the_braces() {
         assert_eq!(has_error(code), expected, "{code}");
     }
 }
+
+#[test]
+fn ternaries_wait_inside_parentheses_before_515_1646() {
+    let parses = |body: &str, pre_1646: bool| {
+        let context = Context::default();
+        context.set_pre_1646_ternary_waits(pre_1646);
+        let code = format!(
+            "/datum/t\n    var/n\n    proc/g() return src\n/proc/f(x, y) return x\n/proc/test(a, datum/t/b)\n    return {body}\n"
+        );
+        let pp = Preprocessor::from_buffer(&context, "test.dm".into(), code);
+        let mut parser = Parser::new(&context, pp);
+        parser.enable_procs();
+        parser.parse_object_tree();
+        !context
+            .errors()
+            .iter()
+            .any(|e| e.severity() == Severity::Error)
+    };
+    for body in [
+        r#"a ? (a ? 1 : "x":len) : 2"#,
+        r#"a ? max("x":len, 1) : 2"#,
+        r#"a ? f("x":len, 1) : 2"#,
+        r#"a ? list("x":len) : 2"#,
+        r#"a ? list("x" = "x":len) : 2"#,
+        r#"a ? ("x":len) : 2"#,
+        r#"a ? (b.g():n) : 2"#,
+        r#"a ? new /datum/t("x":len) : 2"#,
+        r#"a ? locate("x":len) : 2"#,
+        r#"a ? b.g("x":len) : 2"#,
+        r#"a ? b?.g("x":len) : 2"#,
+        r#"a ? call(/proc/f)("x":len) : 2"#,
+    ] {
+        assert!(parses(body, false), "{body}");
+        assert!(!parses(body, true), "{body}");
+    }
+    for body in [
+        r#"("x":len)"#,
+        r#"max("x":len, 1)"#,
+        "a ? (b:n) : 2",
+        "a ? (null:len) : 2",
+        "a ? (a ? 1 : 2) : 3",
+        r#"a ? 1 : max("x":len, 1)"#,
+    ] {
+        assert!(parses(body, false), "{body}");
+        assert!(parses(body, true), "{body}");
+    }
+}
