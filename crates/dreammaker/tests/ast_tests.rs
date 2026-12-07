@@ -1925,3 +1925,37 @@ fn empty_parentheses_before_516_1682_are_omitted_where_dreammaker_allowed_them()
         other => panic!("expected a call, got {other:?}"),
     }
 }
+
+#[test]
+fn an_operator_after_a_missing_else_arm_is_an_error() {
+    let (diagnostics, _) = diagnostics_with(
+        |_| {},
+        "
+/proc/refused(a, b, list/l)
+    a = a ? 1 : + 1
+    a = a ? 1 : +1
+    a = a ? 1 : == 2
+    a = a ? 1 : && 2
+    a = a ? 1 : in l
+    a = a ? 1 : ** 2
+    a = a ? 1 : ? 2 : 3
+    a = a ? b ? 1 : : 2
+    a = a ? 1 : += 1
+/proc/accepted(a, list/l)
+    a = a ? 1 : - 1
+    a = a ? 1 :
+    a = (a ? 1 :) + 1
+    a = list(a ? 1 :, 2)
+    a = l[a ? 1 :]
+    a = \"[a ? 1 :]\"
+",
+    );
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.contains(" Error "))
+        .collect();
+    assert_eq!(errors.len(), 9, "{diagnostics:#?}");
+    for (line, error) in (2..).zip(&errors) {
+        assert!(error.starts_with(&format!("{line}:")), "{diagnostics:#?}");
+    }
+}

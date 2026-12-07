@@ -2646,6 +2646,13 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                         else_
                     },
                     None => {
+                        let next = self.peek();
+                        if BINARY_OPS.iter().any(|op| op.matches(next))
+                            || matches!(next, Token![:] | Token![CloseColon])
+                        {
+                            let message = format!("missing else arm before `{next}`");
+                            self.error(message).register(self.context);
+                        }
                         self.error("missing else arm of conditional operator should be replaced with `null`")
                             .with_severity(Severity::Warning)
                             .register(self.context);
