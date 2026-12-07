@@ -317,3 +317,26 @@ fn builds_before_516_have_none_of_its_built_ins() {
     assert_eq!(errors(&context), ["1: duplicate definition of proc/lerp"]);
     assert!(tree.expect("/alist").parent_type().unwrap().is_root());
 }
+
+#[test]
+fn bounds_and_vis_flags_are_not_built_into_atom() {
+    let (_, tree) = parse("");
+    let declared_on = |ty: &str, var: &str| {
+        tree.expect(ty)
+            .get_var_declaration(var)
+            .map(|d| d.ty().path.clone())
+    };
+    assert_eq!(declared_on("/atom", "bounds"), None);
+    assert_eq!(declared_on("/turf", "bounds"), None);
+    assert_eq!(
+        declared_on("/obj", "bounds").as_deref(),
+        Some("/atom/movable")
+    );
+    assert_eq!(declared_on("/atom", "vis_flags"), None);
+    assert_eq!(declared_on("/area", "vis_flags"), None);
+    assert_eq!(declared_on("/turf", "vis_flags").as_deref(), Some("/turf"));
+    assert_eq!(
+        declared_on("/mob", "vis_flags").as_deref(),
+        Some("/atom/movable")
+    );
+}

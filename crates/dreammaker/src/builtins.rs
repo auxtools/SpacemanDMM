@@ -658,7 +658,6 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
         atom/var/tmp/appearance;  // not editable
         atom/var/appearance_flags = int!(0);
         atom/var/blend_mode = int!(0);
-        atom/var/bounds;
         atom/var/color;
         atom/var/list/atom/contents;  // TODO: editable on movables only
         atom/var/density = int!(0);
@@ -723,7 +722,7 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
         atom/proc/Uncrossed(/*atom/movable*/O);
 
         atom/movable;
-        atom/movable/bounds = string!("32,32");
+        atom/movable/var/bounds = string!("32,32");
         atom/movable/layer = int!(3);
         atom/movable/var/animate_movement = int!(1);
         atom/movable/var/bound_x = int!(0);
@@ -1173,7 +1172,8 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
 
         atom/var/render_target;
         atom/var/render_source;
-        atom/var/vis_flags = int!(0);
+        turf/var/vis_flags = int!(0);
+        atom/movable/var/vis_flags = int!(0);
 
         client/proc/MeasureText(text, style, width/*=0*/);
         client/proc/SoundQuery();
@@ -1388,6 +1388,9 @@ fn builtin_tree() -> &'static ObjectTree {
 /// Built-in var defaults whose runtime value differs from the value
 /// DreamMaker gives them at compile time, observed on five BYOND builds
 /// from 515.1637 to 516.1689.
+///
+/// `/atom/vis_flags` exists only at runtime, because DreamMaker declares
+/// `vis_flags` on `/turf` and `/atom/movable` rather than on `/atom`.
 fn runtime_only_default(path: &str, name: &str) -> Option<Constant> {
     Some(match (path, name) {
         ("/atom" | "/image", "desc" | "suffix") => Constant::Null(None),
@@ -1396,6 +1399,7 @@ fn runtime_only_default(path: &str, name: &str) -> Option<Constant> {
         ("/image", "maptext_width" | "maptext_height") => Constant::Float(32.0),
         ("/image", "mouse_drop_pointer") => Constant::Float(1.0),
         ("/mob", "see_in_dark") => Constant::Float(2.0),
+        ("/atom", "vis_flags") => Constant::Float(0.0),
         _ => return None,
     })
 }
