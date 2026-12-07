@@ -975,6 +975,7 @@ impl ObjectTreeBuilder {
 
     pub(crate) fn finish(mut self, context: &Context, parser_fatal_errored: bool) -> ObjectTree {
         self.assign_parent_types(context);
+        self.break_parent_type_cycles(context);
         if !parser_fatal_errored {
             super::constants::evaluate_all(context, &mut self.inner);
         }
@@ -1091,6 +1092,74 @@ impl ObjectTreeBuilder {
                 self.inner.redirected_parent_types.push(type_idx);
             }
         }
+    }
+
+    /// Reports each `parent_type` cycle and breaks it so parent-chain walks
+    /// terminate.
+    ///
+    /// Matching DreamMaker, this resets the cycle member whose `parent_type`
+    /// appears earliest in the source to its default parent.
+    fn break_parent_type_cycles(&mut self, context: &Context) {
+        while let Some(cycle) = self.find_parent_type_cycle() {
+            let set_in_code = cycle.iter().filter_map(|&ty| {
+                let var = self.inner[ty].vars.get("parent_type")?;
+                let in_code = var.value.expression.is_some() && !var.value.location.is_builtins();
+                in_code.then_some((var.value.location, ty))
+            });
+            let (location, ty) = set_in_code
+                .min()
+                .unwrap_or_else(|| (self.inner[cycle[0]].location, cycle[0]));
+            let parent = self.inner[self.inner[ty].parent_type].path.clone();
+            context.register_error(DMError::new(
+                location,
+                format!("cyclic parent type for {}: {parent}", self.inner[ty].path),
+            ));
+            let default = self.default_parent(ty);
+            self.inner[ty].parent_type = default;
+            if self.inner[ty].parent_path == default {
+                self.inner.redirected_parent_types.retain(|&t| t != ty);
+            }
+        }
+    }
+
+    fn find_parent_type_cycle(&self) -> Option<Vec<TypeIndex>> {
+        let count = self.inner.types.len();
+        let mut walked = vec![false; count];
+        for start in 0..count {
+            let mut chain = Vec::new();
+            let mut at = TypeIndex::new(start);
+            while at.index() < count && !walked[at.index()] {
+                if let Some(position) = chain.iter().position(|&t| t == at) {
+                    return Some(chain.split_off(position));
+                }
+                chain.push(at);
+                at = self.inner[at].parent_type;
+            }
+            for ty in chain {
+                walked[ty.index()] = true;
+            }
+        }
+        None
+    }
+
+    fn default_parent(&self, ty: TypeIndex) -> TypeIndex {
+        let path = self.inner[ty].path.as_str();
+        let parent = match path {
+            "/atom" => "/datum",
+            "/turf" | "/area" => "/atom",
+            "/obj" | "/mob" => "/atom/movable",
+            "/client" => return TypeIndex::new(0),
+            _ => match path.rfind('/') {
+                Some(0) => "/datum",
+                Some(end) => &path[..end],
+                None => return TypeIndex::new(0),
+            },
+        };
+        self.inner
+            .by_path
+            .get(parent)
+            .copied()
+            .unwrap_or(TypeIndex::new(0))
     }
 
     // ------------------------------------------------------------------------
