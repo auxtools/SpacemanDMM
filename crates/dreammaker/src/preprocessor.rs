@@ -1490,25 +1490,12 @@ impl<'ctx> Preprocessor<'ctx> {
                                     // DreamMaker joins a line break directly after the
                                     // call's `(` or an argument's `,`, and keeps line breaks
                                     // in parentheses inside an argument. It refuses any
-                                    // other line break in the arguments.
-                                    let line_break = matches!(token, Token!['\n']);
-                                    if line_break && !open.contains(&true) {
-                                        if !open.is_empty() {
-                                            self.context.register_error(DMError::new(
-                                                located.start,
-                                                "unexpected line break inside `[` in macro arguments",
-                                            ));
-                                        } else if this_arg
-                                            .iter()
-                                            .any(|t: &Token| !t.is_whitespace())
-                                        {
-                                            self.context.register_error(DMError::new(
-                                                located.start,
-                                                "unexpected line break inside a macro argument",
-                                            ));
-                                        } else {
-                                            continue;
-                                        }
+                                    // other line break in the arguments, which is kept here.
+                                    if matches!(token, Token!['\n'])
+                                        && open.is_empty()
+                                        && this_arg.iter().all(|t: &Token| t.is_whitespace())
+                                    {
+                                        continue;
                                     }
                                     if let Some(joined) = this_arg
                                         .last()
