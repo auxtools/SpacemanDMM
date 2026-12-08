@@ -3089,10 +3089,14 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                         {
                             let message = format!("missing else arm before `{next}`");
                             self.error(message).register(self.context);
+                        } else if matches!(next, Token![;] | Token!['}'] | Token::Eof) {
+                            self.error("missing else arm of conditional operator at the end of a statement: DreamMaker reads the next line as the else arm")
+                                .register(self.context);
+                        } else {
+                            self.error("missing else arm of conditional operator should be replaced with `null`")
+                                .with_severity(Severity::Warning)
+                                .register(self.context);
                         }
-                        self.error("missing else arm of conditional operator should be replaced with `null`")
-                            .with_severity(Severity::Warning)
-                            .register(self.context);
                         Expression::from(Term::Omitted)
                     },
                 };

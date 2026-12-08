@@ -1634,7 +1634,7 @@ fn a_missing_else_arm_is_an_omitted_term() {
     with_code(
         "
 /proc/test(a)
-    return a ? 1 :
+    return f(a ? 1 :)
 ",
         |_, tree| {
             let code = tree
@@ -1646,13 +1646,41 @@ fn a_missing_else_arm_is_an_omitted_term() {
                 .clone()
                 .unwrap();
             match &code[0].elem {
-                Statement::Return(Some(Expression::TernaryOp { else_, .. })) => {
-                    assert_eq!(else_.as_term(), Some(&Term::Omitted))
+                Statement::Return(Some(Expression::Base { term, .. })) => match &term.elem {
+                    Term::Call(_, args) => match &args[0] {
+                        Expression::TernaryOp { else_, .. } => {
+                            assert_eq!(else_.as_term(), Some(&Term::Omitted))
+                        },
+                        other => panic!("expected a conditional, got {other:?}"),
+                    },
+                    other => panic!("expected a call, got {other:?}"),
                 },
-                other => panic!("expected a conditional, got {other:?}"),
+                other => panic!("expected a return, got {other:?}"),
             }
         },
     );
+}
+
+#[test]
+fn a_missing_else_arm_at_the_end_of_a_statement_is_an_error() {
+    for code in [
+        "/proc/test(a)\n    var/x = a ? 1 :\n    world << x\n",
+        "/proc/test(a)\n    return a ? 1 :\n",
+        "/proc/test(a)\n    if (a) return a ? 1 :;\n",
+    ] {
+        with_code(code, |context, _| {
+            let errors = context.errors();
+            assert!(
+                errors.iter().any(|e| e.severity() == Severity::Error
+                    && e.description().contains("end of a statement")),
+                "{code}: {:?}",
+                errors
+                    .iter()
+                    .map(|e| e.description().to_owned())
+                    .collect::<Vec<_>>()
+            );
+        });
+    }
 }
 
 #[test]
@@ -2026,9 +2054,9 @@ fn an_operator_after_a_missing_else_arm_is_an_error() {
     a = a ? 1 : ? 2 : 3
     a = a ? b ? 1 : : 2
     a = a ? 1 : += 1
+    a = a ? 1 :
 /proc/accepted(a, list/l)
     a = a ? 1 : - 1
-    a = a ? 1 :
     a = (a ? 1 :) + 1
     a = list(a ? 1 :, 2)
     a = l[a ? 1 :]
@@ -2039,7 +2067,7 @@ fn an_operator_after_a_missing_else_arm_is_an_error() {
         .iter()
         .filter(|d| d.contains(" Error "))
         .collect();
-    assert_eq!(errors.len(), 9, "{diagnostics:#?}");
+    assert_eq!(errors.len(), 10, "{diagnostics:#?}");
     for (line, error) in (2..).zip(&errors) {
         assert!(error.starts_with(&format!("{line}:")), "{diagnostics:#?}");
     }
