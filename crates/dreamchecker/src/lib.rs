@@ -1395,14 +1395,11 @@ fn error<S: Into<String>>(location: Location, desc: S) -> DMError {
 pub fn check_var_defs(objtree: &ObjectTree, context: &Context) {
     for typeref in objtree.iter_types() {
         let path = &typeref.path;
+        let mut hidden_vars: Vec<&str> = typeref.hidden_builtin_vars().to_vec();
 
-        for parent in typeref.iter_parent_types() {
+        for parent in typeref.iter_parent_types().skip(1) {
             if parent.is_root() {
                 break;
-            }
-
-            if &parent.path == path {
-                continue;
             }
 
             for (varname, typevar) in typeref.vars.iter() {
@@ -1420,6 +1417,10 @@ pub fn check_var_defs(objtree: &ObjectTree, context: &Context) {
                 let Some(decl) = &parentvar.declaration else {
                     continue;
                 };
+
+                if decl.location.is_builtins() && hidden_vars.contains(&varname.as_str()) {
+                    continue;
+                }
 
                 if let Some(mydecl) = &typevar.declaration {
                     if typevar.value.location.is_builtins() {
@@ -1462,6 +1463,8 @@ pub fn check_var_defs(objtree: &ObjectTree, context: &Context) {
                     .register(context);
                 }
             }
+
+            hidden_vars.extend(parent.hidden_builtin_vars());
         }
     }
 }

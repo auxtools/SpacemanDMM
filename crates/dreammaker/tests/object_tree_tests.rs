@@ -486,3 +486,373 @@ fn reads_in_defaults_that_need_each_other_first_are_errors() {
         );
     }
 }
+
+fn context_for_build(
+    pre_516: bool,
+    legacy_movable_image: bool,
+    image_derived_ma: bool,
+    ma_no_procs: bool,
+) -> Context {
+    let context = Context::default();
+    context.set_pre_516_builtins(pre_516);
+    context.set_legacy_movable_image_builtins(legacy_movable_image);
+    context.set_image_derived_mutable_appearance(image_derived_ma);
+    context.set_mutable_appearance_without_builtin_procs(ma_no_procs);
+    context
+}
+
+#[test]
+fn build_independent_and_516_builtins_match_dreammaker() {
+    let (_, tree_516) = parse("");
+    let (_, tree_515) = parse_pre_516("");
+
+    for tree in [&tree_516, &tree_515] {
+        let image = tree.expect("/image");
+        assert!(image.get_var_declaration("vis_flags").is_none());
+        assert!(image.get_var_declaration("vis_locs").is_none());
+        assert!(image.get_var_declaration("contents").is_some());
+        assert_eq!(
+            image
+                .get_var_declaration("verbs")
+                .unwrap()
+                .var_type
+                .type_path
+                .to_string(),
+            "/list"
+        );
+        assert!(image.get_proc("Bump").is_some());
+        assert!(image.get_proc("Move").is_some());
+
+        let dm_filter = tree.expect("/dm_filter");
+        for missing in ["blend_mode", "density", "factor", "threshold", "transform"] {
+            assert!(
+                dm_filter.get_var_declaration(missing).is_none(),
+                "/dm_filter/{missing}"
+            );
+        }
+        for present in [
+            "x",
+            "y",
+            "icon",
+            "render_source",
+            "flags",
+            "size",
+            "offset",
+            "alpha",
+            "color",
+            "space",
+            "repeat",
+            "radius",
+            "falloff",
+        ] {
+            assert!(
+                dm_filter.get_var_declaration(present).is_some(),
+                "/dm_filter/{present}"
+            );
+        }
+
+        assert!(
+            tree.expect("/client")
+                .get_var_declaration("pixel_step_size")
+                .is_some()
+        );
+        assert!(
+            tree.expect("/world")
+                .get_var_declaration("channel")
+                .is_some()
+        );
+    }
+
+    assert!(tree_516.expect("/alist").get_proc("RemoveAll").is_some());
+    for proc_name in ["Copy", "Interpolate", "Normalize"] {
+        assert!(
+            tree_516.expect("/pixloc").get_proc(proc_name).is_some(),
+            "/pixloc/{proc_name}"
+        );
+    }
+    assert!(tree_516.expect("/vector").get_proc("Copy").is_some());
+    let invis = tree_516
+        .expect("/callee")
+        .get_var_declaration("invisibility")
+        .expect("/callee/invisibility");
+    assert!(invis.var_type.flags.is_const());
+}
+
+#[test]
+fn image_and_mutable_appearance_builtins_vary_by_build() {
+    let legacy_vars = [
+        "bounds",
+        "bound_x",
+        "bound_y",
+        "bound_width",
+        "bound_height",
+        "locs",
+        "step_size",
+        "step_x",
+        "step_y",
+    ];
+    let legacy_procs = [
+        "Click",
+        "Cross",
+        "Crossed",
+        "DblClick",
+        "Enter",
+        "Entered",
+        "Exit",
+        "Exited",
+        "MouseDown",
+        "MouseDrag",
+        "MouseDrop",
+        "MouseEntered",
+        "MouseExited",
+        "MouseMove",
+        "MouseUp",
+        "MouseWheel",
+        "Stat",
+        "Uncross",
+        "Uncrossed",
+    ];
+    let image_only_vars = ["contents", "loc", "x", "y", "z"];
+    let ma_procs = ["New", "Del", "Read", "Topic", "Write", "Bump", "Move"];
+
+    let (_, tree_1637) = parse_with(context_for_build(true, true, true, false), "");
+    let (_, tree_1638) = parse_with(context_for_build(true, false, true, false), "");
+    let (_, tree_1643) = parse_with(context_for_build(true, false, false, true), "");
+    let (_, tree_1644) = parse_with(context_for_build(true, false, false, false), "");
+    let (_, tree_516) = parse_with(context_for_build(false, false, false, false), "");
+
+    for (label, tree) in [
+        ("1637", &tree_1637),
+        ("1638", &tree_1638),
+        ("1643", &tree_1643),
+        ("1644", &tree_1644),
+        ("516", &tree_516),
+    ] {
+        assert_eq!(parent(tree, "/mutable_appearance"), "/image", "{label}");
+        assert!(
+            tree.expect("/image")
+                .get_var_declaration("vis_flags")
+                .is_none(),
+            "{label}"
+        );
+    }
+
+    // 515.1637: legacy movable vars and atom procs on /image and /mutable_appearance
+    for ty in ["/image", "/mutable_appearance"] {
+        let t = tree_1637.expect(ty);
+        for var in legacy_vars {
+            assert!(t.get_var_declaration(var).is_some(), "1637 {ty}/{var}");
+        }
+        assert!(
+            t.get_var_declaration("locs")
+                .unwrap()
+                .var_type
+                .flags
+                .is_const()
+        );
+        for proc_name in legacy_procs {
+            assert!(t.get_proc(proc_name).is_some(), "1637 {ty}/{proc_name}");
+        }
+    }
+    for (label, tree) in [
+        ("1638", &tree_1638),
+        ("1643", &tree_1643),
+        ("1644", &tree_1644),
+        ("516", &tree_516),
+    ] {
+        for ty in ["/image", "/mutable_appearance"] {
+            let t = tree.expect(ty);
+            for var in legacy_vars {
+                assert!(t.get_var_declaration(var).is_none(), "{label} {ty}/{var}");
+            }
+            for proc_name in legacy_procs {
+                assert!(t.get_proc(proc_name).is_none(), "{label} {ty}/{proc_name}");
+            }
+        }
+    }
+
+    // 515.1637..=1642: /mutable_appearance inherits /image's loc/x/y/z/contents, no vis_flags/vis_locs
+    for (label, tree) in [("1637", &tree_1637), ("1638", &tree_1638)] {
+        let ma = tree.expect("/mutable_appearance");
+        for var in image_only_vars {
+            assert!(ma.get_var_declaration(var).is_some(), "{label} ma/{var}");
+        }
+        for var in ["vis_flags", "vis_locs", "pixloc"] {
+            assert!(ma.get_var_declaration(var).is_none(), "{label} ma/{var}");
+        }
+        for proc_name in ma_procs {
+            assert!(ma.get_proc(proc_name).is_some(), "{label} ma/{proc_name}");
+        }
+    }
+
+    // 515.1643+: /mutable_appearance drops loc/x/y/z/contents and gains vis_flags/vis_locs
+    for (label, tree) in [
+        ("1643", &tree_1643),
+        ("1644", &tree_1644),
+        ("516", &tree_516),
+    ] {
+        let ma = tree.expect("/mutable_appearance");
+        for var in image_only_vars {
+            assert!(ma.get_var_declaration(var).is_none(), "{label} ma/{var}");
+        }
+        assert!(ma.get_var_declaration("vis_flags").is_some(), "{label}");
+        assert_eq!(
+            ma.get_var_declaration("vis_locs")
+                .unwrap()
+                .var_type
+                .type_path
+                .to_string(),
+            "/list",
+            "{label}"
+        );
+        assert!(ma.get_var_declaration("alpha").is_some(), "{label}");
+    }
+
+    // 515.1643 omits built-in procs on /mutable_appearance; 515.1644+ restores them
+    for proc_name in ma_procs {
+        assert!(
+            tree_1643
+                .expect("/mutable_appearance")
+                .get_proc(proc_name)
+                .is_none(),
+            "1643 ma/{proc_name}"
+        );
+        assert!(
+            tree_1644
+                .expect("/mutable_appearance")
+                .get_proc(proc_name)
+                .is_some(),
+            "1644 ma/{proc_name}"
+        );
+        assert!(
+            tree_516
+                .expect("/mutable_appearance")
+                .get_proc(proc_name)
+                .is_some(),
+            "516 ma/{proc_name}"
+        );
+    }
+
+    // pixloc on /mutable_appearance is 516-only and writable
+    assert!(
+        tree_1644
+            .expect("/mutable_appearance")
+            .get_var_declaration("pixloc")
+            .is_none()
+    );
+    let ma_pixloc = tree_516
+        .expect("/mutable_appearance")
+        .get_var_declaration("pixloc")
+        .expect("516 ma/pixloc");
+    assert!(!ma_pixloc.var_type.flags.is_const());
+    assert_eq!(ma_pixloc.var_type.type_path.to_string(), "/pixloc");
+    assert!(
+        tree_516
+            .expect("/image")
+            .get_var_declaration("pixloc")
+            .is_none()
+    );
+}
+
+#[test]
+fn mutable_appearance_keeps_user_inheritance_from_image_and_datum() {
+    let code = "
+/datum/var/from_datum = 1
+/datum/proc/p_datum()
+/image/var/from_image = 2
+/image/proc/p_image()
+/image/layer = 10
+/mutable_appearance/sub
+";
+    for (label, ctx) in [
+        ("1643", context_for_build(true, false, false, true)),
+        ("1644", context_for_build(true, false, false, false)),
+        ("516", context_for_build(false, false, false, false)),
+    ] {
+        let (ctx, tree) = parse_with(ctx, code);
+        assert_eq!(errors(&ctx), Vec::<String>::new(), "{label}");
+        let sub = tree.expect("/mutable_appearance/sub");
+        assert!(sub.get_var_declaration("from_datum").is_some(), "{label}");
+        assert!(sub.get_var_declaration("from_image").is_some(), "{label}");
+        assert!(sub.get_proc("p_datum").is_some(), "{label}");
+        assert!(sub.get_proc("p_image").is_some(), "{label}");
+        assert!(sub.get_var_declaration("loc").is_none(), "{label}");
+        assert_eq!(
+            sub.get_value("layer").unwrap().constant,
+            Some(dm::constants::Constant::Float(10.0)),
+            "{label}"
+        );
+    }
+
+    // Declaring /mutable_appearance/proc/New is allowed on 515.1643 and an error on 515.1644+.
+    let new_code = "/mutable_appearance/proc/New()\n";
+    let (ctx_1643, _) = parse_with(context_for_build(true, false, false, true), new_code);
+    assert_eq!(errors(&ctx_1643), Vec::<String>::new());
+    let (ctx_1644, _) = parse_with(context_for_build(true, false, false, false), new_code);
+    assert_eq!(errors(&ctx_1644), ["1: duplicate definition of proc/New"]);
+
+    // Overriding /image/New or /image/Bump does not expose them on /mutable_appearance in 515.1643,
+    // while global built-in procs such as abs() remain visible.
+    let img_new = "/image/New()\n/image/Bump()\n";
+    let (_, tree_1643) = parse_with(context_for_build(true, false, false, true), img_new);
+    let ma_1643 = tree_1643.expect("/mutable_appearance");
+    assert!(ma_1643.get_proc("New").is_none());
+    assert!(ma_1643.get_proc("Bump").is_none());
+    assert!(ma_1643.get_proc("abs").is_some_and(|p| p.ty().is_root()));
+    assert!(ma_1643.get_proc_declaration("abs").is_some());
+}
+
+#[test]
+fn hidden_builtins_do_not_leak_into_constant_evaluation() {
+    let code = "
+var/const/x = 42
+/datum/var/const/custom = 1
+/image
+    x = 5
+    custom = 2
+/mutable_appearance
+    var/from_global = x
+    var/from_user = custom
+/mutable_appearance/sub
+    var/sub_global = x
+    var/sub_user = custom
+";
+    let (ctx, tree) = parse(code);
+    assert_eq!(errors(&ctx), Vec::<String>::new());
+    let ma = tree.expect("/mutable_appearance");
+    let sub = tree.expect("/mutable_appearance/sub");
+    assert_eq!(
+        ma.get_value("from_global").unwrap().constant,
+        Some(dm::constants::Constant::Float(42.0))
+    );
+    assert_eq!(
+        sub.get_value("sub_global").unwrap().constant,
+        Some(dm::constants::Constant::Float(42.0))
+    );
+    assert_eq!(
+        ma.get_value("from_user").unwrap().constant,
+        Some(dm::constants::Constant::Float(2.0))
+    );
+    assert_eq!(
+        sub.get_value("sub_user").unwrap().constant,
+        Some(dm::constants::Constant::Float(2.0))
+    );
+    assert_eq!(
+        ma.get_value("x").unwrap().constant,
+        Some(dm::constants::Constant::Float(42.0))
+    );
+    assert_eq!(
+        ma.get_value("custom").unwrap().constant,
+        Some(dm::constants::Constant::Float(2.0))
+    );
+
+    let no_global = "
+/image
+    x = 5
+/mutable_appearance
+    var/v = x
+";
+    let (ctx, tree) = parse(no_global);
+    assert_eq!(errors(&ctx), ["4: unknown variable: x"]);
+    assert!(tree.expect("/mutable_appearance").get_value("x").is_none());
+}

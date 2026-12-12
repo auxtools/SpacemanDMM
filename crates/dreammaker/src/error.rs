@@ -63,6 +63,12 @@ pub struct Context {
     expansions_at_closing_line: Cell<bool>,
     /// See [`Context::set_pre_516_builtins`].
     pre_516_builtins: Cell<bool>,
+    /// See [`Context::set_legacy_movable_image_builtins`].
+    legacy_movable_image_builtins: Cell<bool>,
+    /// See [`Context::set_image_derived_mutable_appearance`].
+    image_derived_mutable_appearance: Cell<bool>,
+    /// See [`Context::set_mutable_appearance_without_builtin_procs`].
+    mutable_appearance_without_builtin_procs: Cell<bool>,
     /// See [`Context::set_pre_1685_type_defaults`].
     pre_1685_type_defaults: Cell<bool>,
     /// See [`Context::set_pre_1682_empty_parens`].
@@ -218,6 +224,61 @@ impl Context {
     /// 516.1648.
     pub fn pre_516_builtins(&self) -> bool {
         self.pre_516_builtins.get()
+    }
+
+    /// Sets whether `/image` also declares the legacy movable variables and
+    /// atom procs that BYOND removed in 515.1638.
+    ///
+    /// On BYOND 515.1637, `/image` (and `/mutable_appearance` through it)
+    /// includes `bounds`, `bound_x`, `bound_y`, `bound_width`, `bound_height`,
+    /// `locs`, `step_size`, `step_x`, `step_y`, and the 19 `/atom` interaction
+    /// procs (`Click`, `Cross`, `Enter`, `MouseDown`, `Stat`, etc.). Disabled
+    /// by default.
+    pub fn set_legacy_movable_image_builtins(&self, enabled: bool) {
+        self.legacy_movable_image_builtins.set(enabled);
+    }
+
+    /// Returns whether `/image` declares the legacy movable variables and atom
+    /// procs removed in BYOND 515.1638.
+    pub fn legacy_movable_image_builtins(&self) -> bool {
+        self.legacy_movable_image_builtins.get()
+    }
+
+    /// Sets whether `/mutable_appearance` inherits all of `/image`'s built-in
+    /// variables instead of having its own built-in set.
+    ///
+    /// Before BYOND 515.1643, `/mutable_appearance` was a plain subtype of
+    /// `/image` with `loc`, `x`, `y`, `z`, and `contents` and without
+    /// `vis_flags`, `vis_locs`, or `pixloc`. Starting in 515.1643, it remains
+    /// parented to `/image` for user-defined members and `parent_type`, but
+    /// drops `/image`'s built-in `loc`, `x`, `y`, `z`, and `contents` and
+    /// adds `vis_flags` and `vis_locs` (plus `pixloc` in BYOND 516). Disabled
+    /// by default.
+    pub fn set_image_derived_mutable_appearance(&self, enabled: bool) {
+        self.image_derived_mutable_appearance.set(enabled);
+    }
+
+    /// Returns whether `/mutable_appearance` inherits all of `/image`'s
+    /// built-in variables as before BYOND 515.1643.
+    pub fn image_derived_mutable_appearance(&self) -> bool {
+        self.image_derived_mutable_appearance.get()
+    }
+
+    /// Sets whether `/mutable_appearance` omits inherited built-in procs, as
+    /// on BYOND 515.1643.
+    ///
+    /// On BYOND 515.1643, `/mutable_appearance` had no built-in procs (`New`,
+    /// `Del`, `Read`, `Topic`, `Write`, `Bump`, `Move`), while still
+    /// inheriting user-defined procs from `/image` and `/datum`. BYOND 515.1644
+    /// restored those built-in procs. Disabled by default.
+    pub fn set_mutable_appearance_without_builtin_procs(&self, enabled: bool) {
+        self.mutable_appearance_without_builtin_procs.set(enabled);
+    }
+
+    /// Returns whether `/mutable_appearance` omits inherited built-in procs, as
+    /// on BYOND 515.1643.
+    pub fn mutable_appearance_without_builtin_procs(&self) -> bool {
+        self.mutable_appearance_without_builtin_procs.get()
     }
 
     /// Sets whether a type's variable defaults do not require its parent type's

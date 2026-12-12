@@ -2,7 +2,7 @@ extern crate dreammaker as dm;
 
 use dm::constants::{ConstFn, Constant};
 use dm::objtree::ObjectTree;
-use dm::{Context, Parser, Preprocessor, runtime_builtin_default};
+use dm::{Context, Parser, Preprocessor, runtime_builtin_default, runtime_builtin_default_in};
 
 enum Value {
     Null,
@@ -469,4 +469,42 @@ fn a_value_set_on_a_built_in_type_is_not_its_default() {
             "{ty}: {found:?}"
         );
     }
+}
+
+#[test]
+fn runtime_builtin_default_respects_build_options() {
+    let default_ctx = Context::default();
+    let default_tree = Parser::new(
+        &default_ctx,
+        Preprocessor::from_buffer(&default_ctx, "test.dm".into(), ""),
+    )
+    .parse_object_tree();
+    assert!(runtime_builtin_default(default_tree.expect("/mutable_appearance"), "loc").is_none());
+    assert!(matches!(
+        runtime_builtin_default(default_tree.expect("/mutable_appearance"), "vis_flags"),
+        Some(Constant::Float(f)) if f == 0.0
+    ));
+    assert!(runtime_builtin_default(default_tree.expect("/image"), "vis_flags").is_none());
+
+    let ctx_1637 = Context::default();
+    ctx_1637.set_pre_516_builtins(true);
+    ctx_1637.set_legacy_movable_image_builtins(true);
+    ctx_1637.set_image_derived_mutable_appearance(true);
+    let builtins_1637 = Parser::new(
+        &ctx_1637,
+        Preprocessor::from_buffer(&ctx_1637, "builtins.dm".into(), ""),
+    )
+    .parse_object_tree();
+    let found_bw = runtime_builtin_default_in(
+        &builtins_1637,
+        builtins_1637.expect("/image"),
+        "bound_width",
+    );
+    assert!(matches!(found_bw, Some(Constant::Float(f)) if f == 32.0));
+    let found_loc = runtime_builtin_default_in(
+        &builtins_1637,
+        builtins_1637.expect("/mutable_appearance"),
+        "loc",
+    );
+    assert!(matches!(found_loc, Some(Constant::Null(_))));
 }

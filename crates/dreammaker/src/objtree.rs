@@ -149,6 +149,20 @@ impl TypeProc {
 // ----------------------------------------------------------------------------
 // Types
 
+#[derive(Debug, Default, Clone, Copy)]
+struct HiddenBuiltins {
+    vars: &'static [&'static str],
+    all_procs: bool,
+}
+
+impl HiddenBuiltins {
+    fn hides_var(self, name: &str) -> bool {
+        self.vars.contains(&name)
+    }
+}
+
+impl GetSize for HiddenBuiltins {}
+
 #[derive(Debug, GetSize)]
 pub struct Type {
     pub path: String,
@@ -174,6 +188,7 @@ pub struct Type {
     /// and macro expansions. DreamMaker creates a type, built-in or not, when
     /// a definition first names it, and orders types by that.
     pub first_named: Option<u32>,
+    hidden_builtins: HiddenBuiltins,
 }
 
 impl Type {
@@ -218,6 +233,10 @@ impl Type {
         ispath(&self.path, parent)
     }
 
+    pub(crate) fn hides_builtin_var(&self, name: &str) -> bool {
+        self.hidden_builtins.hides_var(name)
+    }
+
     // Used in the constant evaluator which holds an &mut ObjectTree and thus
     // can't be used with TypeRef.
     pub(crate) fn get_value<'a>(
@@ -226,9 +245,20 @@ impl Type {
         objtree: &'a ObjectTree,
     ) -> Option<&'a VarValue> {
         let mut current = Some(self);
+        let mut hide_builtin = false;
         while let Some(ty) = current {
             if let Some(var) = ty.vars.get(name) {
-                return Some(&var.value);
+                let hidden = hide_builtin
+                    && !ty.path.is_empty()
+                    && ty
+                        .get_var_declaration(name, objtree)
+                        .is_some_and(|decl| decl.location.is_builtins());
+                if !hidden {
+                    return Some(&var.value);
+                }
+            }
+            if ty.hidden_builtins.hides_var(name) {
+                hide_builtin = true;
             }
             current = objtree.parent_of(ty);
         }
@@ -241,11 +271,16 @@ impl Type {
         objtree: &'a ObjectTree,
     ) -> Option<&'a VarDeclaration> {
         let mut current = Some(self);
+        let mut hide_builtin = false;
         while let Some(ty) = current {
             if let Some(var) = ty.vars.get(name)
                 && let Some(ref decl) = var.declaration
+                && !(hide_builtin && !ty.path.is_empty() && decl.location.is_builtins())
             {
                 return Some(decl);
+            }
+            if ty.hidden_builtins.hides_var(name) {
+                hide_builtin = true;
             }
             current = objtree.parent_of(ty);
         }
@@ -475,6 +510,24 @@ impl<'a> TypeRef<'a> {
         false
     }
 
+    /// Returns the built-in variable names inherited from parent types that
+    /// this type does not expose.
+    pub fn hidden_builtin_vars(self) -> &'static [&'static str] {
+        self.get().hidden_builtins.vars
+    }
+
+    /// Returns whether this type hides an inherited built-in variable named
+    /// `name`.
+    pub fn hides_builtin_var(self, name: &str) -> bool {
+        self.get().hidden_builtins.hides_var(name)
+    }
+
+    /// Returns whether this type hides all inherited built-in procs from its
+    /// parent types.
+    pub fn hides_builtin_procs(self) -> bool {
+        self.get().hidden_builtins.all_procs
+    }
+
     #[inline]
     pub fn get_value(self, name: &str) -> Option<&'a VarValue> {
         self.get().get_value(name, self.tree)
@@ -483,9 +536,11 @@ impl<'a> TypeRef<'a> {
     #[inline]
     pub fn get_var_declaration(self, name: &str) -> Option<VarDeclarationRef<'a>> {
         let mut current = Some(self);
+        let mut hide_builtin = false;
         while let Some(ty) = current {
             if let Some((name, var)) = ty.get().vars.get_key_value(name)
                 && let Some(decl) = &var.declaration
+                && !(hide_builtin && !ty.is_root() && decl.location.is_builtins())
             {
                 return Some(VarDeclarationRef {
                     ty,
@@ -493,21 +548,38 @@ impl<'a> TypeRef<'a> {
                     value: decl,
                 });
             }
+            if ty.get().hidden_builtins.hides_var(name) {
+                hide_builtin = true;
+            }
             current = ty.parent_type();
         }
         None
     }
 
     pub fn get_proc(self, name: &str) -> Option<ProcRef<'a>> {
+        self.get_proc_with_hidden(name, false)
+    }
+
+    fn get_proc_with_hidden(self, name: &str, mut hide_builtin: bool) -> Option<ProcRef<'a>> {
         let mut current: Option<TypeRef<'a>> = Some(self);
         while let Some(ty) = current {
             if let Some((name, proc)) = ty.get().procs.get_key_value(name) {
-                return Some(ProcRef {
-                    ty,
-                    list: &proc.value,
-                    name,
-                    idx: proc.value.len() - 1,
-                });
+                let hidden = hide_builtin
+                    && !ty.is_root()
+                    && ty
+                        .get_proc_declaration(name)
+                        .is_some_and(|decl| decl.location.is_builtins());
+                if !hidden {
+                    return Some(ProcRef {
+                        ty,
+                        list: &proc.value,
+                        name,
+                        idx: proc.value.len() - 1,
+                    });
+                }
+            }
+            if ty.get().hidden_builtins.all_procs {
+                hide_builtin = true;
             }
             current = ty.parent_type();
         }
@@ -516,11 +588,16 @@ impl<'a> TypeRef<'a> {
 
     pub fn get_proc_declaration(self, name: &str) -> Option<&'a ProcDeclaration> {
         let mut current: Option<TypeRef<'a>> = Some(self);
+        let mut hide_builtin = false;
         while let Some(ty) = current {
             if let Some(proc) = ty.get().procs.get(name)
                 && let Some(decl) = proc.declaration.as_ref()
+                && !(hide_builtin && !ty.is_root() && decl.location.is_builtins())
             {
                 return Some(decl);
+            }
+            if ty.get().hidden_builtins.all_procs {
+                hide_builtin = true;
             }
             current = ty.parent_type();
         }
@@ -657,7 +734,10 @@ impl<'a> ProcRef<'a> {
                 idx,
             })
         } else {
-            self.ty.parent_type().and_then(|ty| ty.get_proc(self.name))
+            let hide_builtin = self.ty.get().hidden_builtins.all_procs;
+            self.ty
+                .parent_type()
+                .and_then(|ty| ty.get_proc_with_hidden(self.name, hide_builtin))
         }
     }
 
@@ -936,6 +1016,7 @@ impl Default for ObjectTreeBuilder {
             children: Default::default(),
             parent_path: TypeIndex::end(),
             first_named: None,
+            hidden_builtins: HiddenBuiltins::default(),
         });
         ObjectTreeBuilder {
             inner: tree,
@@ -1150,13 +1231,45 @@ impl ObjectTreeBuilder {
     /// type are excluded.
     fn report_inherited_duplicates(&self, context: &Context) {
         let tree = &self.inner;
-        let nearest_parent = |ty: &Type, declares: &dyn Fn(&Type) -> Option<Location>| {
+        let nearest_parent_var = |ty: &Type, name: &Ident| {
             let mut at = ty.parent_type;
+            let mut hide_builtin = ty.hidden_builtins.hides_var(name.as_str());
             while at.index() != 0 && at.index() < tree.types.len() {
-                if let Some(location) = declares(&tree[at]) {
+                let parent = &tree[at];
+                if let Some(location) = parent
+                    .vars
+                    .get(name)
+                    .and_then(|v| v.declaration.as_ref())
+                    .map(|d| d.location)
+                    && !(hide_builtin && location.is_builtins())
+                {
                     return Some(location);
                 }
-                at = tree[at].parent_type;
+                if parent.hidden_builtins.hides_var(name.as_str()) {
+                    hide_builtin = true;
+                }
+                at = parent.parent_type;
+            }
+            None
+        };
+        let nearest_parent_proc = |ty: &Type, name: &Ident| {
+            let mut at = ty.parent_type;
+            let mut hide_builtin = ty.hidden_builtins.all_procs;
+            while at.index() != 0 && at.index() < tree.types.len() {
+                let parent = &tree[at];
+                if let Some(location) = parent
+                    .procs
+                    .get(name)
+                    .and_then(|p| p.declaration.as_ref())
+                    .map(|d| d.location)
+                    && !(hide_builtin && location.is_builtins())
+                {
+                    return Some(location);
+                }
+                if parent.hidden_builtins.all_procs {
+                    hide_builtin = true;
+                }
+                at = parent.parent_type;
             }
             None
         };
@@ -1168,9 +1281,7 @@ impl ObjectTreeBuilder {
                 if declaration.location.is_builtins() {
                     continue;
                 }
-                let previous = nearest_parent(ty, &|parent| {
-                    Some(parent.vars.get(name)?.declaration.as_ref()?.location)
-                });
+                let previous = nearest_parent_var(ty, name);
                 if let Some(previous) = previous.filter(|at| !at.is_builtins()) {
                     DMError::new(
                         declaration.location,
@@ -1187,9 +1298,7 @@ impl ObjectTreeBuilder {
                 if declaration.location.is_builtins() {
                     continue;
                 }
-                let previous = nearest_parent(ty, &|parent| {
-                    Some(parent.procs.get(name)?.declaration.as_ref()?.location)
-                });
+                let previous = nearest_parent_proc(ty, name);
                 if let Some(previous) = previous {
                     DMError::new(
                         declaration.location,
@@ -1285,6 +1394,7 @@ impl ObjectTreeBuilder {
             children: Default::default(),
             parent_path: parent,
             first_named: named,
+            hidden_builtins: HiddenBuiltins::default(),
         });
         self.inner[parent]
             .children
@@ -1562,6 +1672,18 @@ impl ObjectTreeBuilder {
         type_var.value.location = location;
         type_var.value.constant = value;
         &mut type_var.value
+    }
+
+    pub(crate) fn hide_builtin_vars(
+        &mut self,
+        elems: &[&'static str],
+        vars: &'static [&'static str],
+    ) {
+        self.add_builtin_type(elems).hidden_builtins.vars = vars;
+    }
+
+    pub(crate) fn hide_builtin_procs(&mut self, elems: &[&'static str]) {
+        self.add_builtin_type(elems).hidden_builtins.all_procs = true;
     }
 
     pub(crate) fn add_builtin_proc(

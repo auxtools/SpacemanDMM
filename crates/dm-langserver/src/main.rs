@@ -979,12 +979,11 @@ impl Engine {
         }
 
         // type variables (implicit `src.` and `globals.`)
-        let mut next = Some(ty);
-        while let Some(ty) = next {
-            if let Some(var) = ty.get().vars.get(var_name) {
-                return UnscopedVar::Variable { ty, var };
-            }
-            next = ty.parent_type();
+        if let Some((ty, var)) = visible_var_chain(Some(ty), var_name, false)
+            .into_iter()
+            .next()
+        {
+            return UnscopedVar::Variable { ty, var };
         }
         UnscopedVar::None
     }
@@ -1028,7 +1027,10 @@ impl Engine {
         // find the rest; only look on the type we've found
         for var_name in priors {
             if let Some(current) = next.take() {
-                if let Some(decl) = current.get_var_declaration(var_name) {
+                if let Some(decl) = visible_var_chain(Some(current), var_name, !current.is_root())
+                    .into_iter()
+                    .find_map(|(_, var)| var.declaration.as_ref())
+                {
                     next = self.objtree.type_by_path(decl.var_type.type_path.iter());
                 }
             } else {
@@ -1066,9 +1068,10 @@ impl Engine {
                     }
                 }
 
-                if let Some(decl) = current.get_var_declaration(var_name) {
-                    symbol_id = Some(decl.id);
-                }
+                symbol_id = visible_var_chain(Some(current), var_name, !current.is_root())
+                    .into_iter()
+                    .find_map(|(_, var)| var.declaration.as_ref())
+                    .map(|decl| decl.id);
             },
             Annotation::ProcHeader(parts, _) => {
                 let mut current = self.objtree.root();
@@ -1082,9 +1085,10 @@ impl Engine {
                     }
                 }
 
-                if let Some(decl) = current.get_proc_declaration(proc_name) {
-                    symbol_id = Some(decl.id);
-                }
+                symbol_id = visible_proc_chain(Some(current), proc_name, !current.is_root(), false)
+                    .into_iter()
+                    .find_map(|(_, proc)| proc.declaration.as_ref())
+                    .map(|decl| decl.id);
             },
             Annotation::TreePath(absolute, parts) => {
                 if let Some(ty) = self.objtree.type_by_path(completion::combine_tree_path(&iter, *absolute, parts)) {
@@ -1095,9 +1099,10 @@ impl Engine {
                 match self.follow_type_path(&iter, parts.as_slice()) {
                     // '/datum/proc/foo'
                     Some(completion::TypePathResult { ty, decl: _, proc: Some((proc_name, _)) }) => {
-                        if let Some(decl) = ty.get_proc_declaration(proc_name) {
-                            symbol_id = Some(decl.id);
-                        }
+                        symbol_id = visible_proc_chain(Some(ty), proc_name, !ty.is_root(), false)
+                            .into_iter()
+                            .find_map(|(_, proc)| proc.declaration.as_ref())
+                            .map(|decl| decl.id);
                     },
                     // 'datum/bar'
                     Some(completion::TypePathResult { ty, decl: None, proc: None }) => {
@@ -1109,22 +1114,20 @@ impl Engine {
             Annotation::TypePathVar(parts, var_name) => {
                 if let Some(completion::TypePathResult { ty, decl: None, proc: None }) =
                     self.follow_type_path(&iter, parts.as_slice())
-                    && let Some(decl) = ty.get_var_declaration(var_name)
                 {
-                    symbol_id = Some(decl.id);
+                    symbol_id = visible_var_chain(Some(ty), var_name, !ty.is_root())
+                        .into_iter()
+                        .find_map(|(_, var)| var.declaration.as_ref())
+                        .map(|decl| decl.id);
                 }
             },
             Annotation::UnscopedCall(proc_name) => {
                 let (ty, _) = self.find_type_context(&iter);
-                let mut next = ty.or_else(|| Some(self.objtree.root()));
-                while let Some(ty) = next {
-                    if let Some(proc) = ty.procs.get(proc_name)
-                        && let Some(ref decl) = proc.declaration {
-                            symbol_id = Some(decl.id);
-                            break;
-                        }
-                    next = ty.parent_type();
-                }
+                let start = ty.or_else(|| Some(self.objtree.root()));
+                symbol_id = visible_proc_chain(start, proc_name, false, false)
+                    .into_iter()
+                    .find_map(|(_, proc)| proc.declaration.as_ref())
+                    .map(|decl| decl.id);
             },
             Annotation::UnscopedVar(var_name) => {
                 let (ty, proc_name) = self.find_type_context(&iter);
@@ -1144,28 +1147,18 @@ impl Engine {
                 }
             },
             Annotation::ScopedCall(priors, proc_name) => {
-                let mut next = self.find_scoped_type(&iter, priors);
-                while let Some(ty) = next {
-                    if let Some(proc) = ty.procs.get(proc_name)
-                        && let Some(ref decl) = proc.declaration
-                    {
-                        symbol_id = Some(decl.id);
-                        break;
-                    }
-                    next = ty.parent_type_without_root();
-                }
+                let start = self.find_scoped_type(&iter, priors);
+                symbol_id = visible_proc_chain(start, proc_name, true, false)
+                    .into_iter()
+                    .find_map(|(_, proc)| proc.declaration.as_ref())
+                    .map(|decl| decl.id);
             },
             Annotation::ScopedVar(priors, var_name) => {
-                let mut next = self.find_scoped_type(&iter, priors);
-                while let Some(ty) = next {
-                    if let Some(var) = ty.vars.get(var_name)
-                        && let Some(ref decl) = var.declaration
-                    {
-                        symbol_id = Some(decl.id);
-                        break;
-                    }
-                    next = ty.parent_type_without_root();
-                }
+                let start = self.find_scoped_type(&iter, priors);
+                symbol_id = visible_var_chain(start, var_name, true)
+                    .into_iter()
+                    .find_map(|(_, var)| var.declaration.as_ref())
+                    .map(|decl| decl.id);
             },
             // TODO: macros
         }
@@ -1176,58 +1169,50 @@ impl Engine {
     fn construct_proc_hover(
         &self,
         proc_name: &str,
-        mut provided_tok: Option<TypeRef>,
+        provided_tok: Option<TypeRef>,
         scoped: bool,
     ) -> Result<Vec<String>, jsonrpc::Error> {
         let mut results = Vec::new();
         let mut proclink = String::new();
         let mut defstring = String::new();
         let mut docstring: Option<String> = None;
-        while let Some(ty) = provided_tok {
-            if let Some(proc) = ty.procs.get(proc_name) {
-                let proc_value = proc.main_value();
+        for (ty, proc) in visible_proc_chain(provided_tok, proc_name, scoped, false) {
+            let proc_value = proc.main_value();
 
-                // Because we need to find our declaration to get the declaration type, we partially
-                // form the markdown text to be used once the proc's declaration is reached
-                if defstring.is_empty() {
-                    proclink = format!(
-                        "[{}]({})",
-                        ty.pretty_path(),
-                        self.location_link(proc_value.location)?
-                    );
-                    let mut message = format!("{proc_name}(");
-                    let mut first = true;
-                    for each in proc_value.parameters.iter() {
-                        use std::fmt::Write;
-                        if first {
-                            first = false;
-                        } else {
-                            message.push_str(", ");
-                        }
-                        let _ = write!(message, "{each}");
+            // Because we need to find our declaration to get the declaration type, we partially
+            // form the markdown text to be used once the proc's declaration is reached
+            if defstring.is_empty() {
+                proclink = format!(
+                    "[{}]({})",
+                    ty.pretty_path(),
+                    self.location_link(proc_value.location)?
+                );
+                let mut message = format!("{proc_name}(");
+                let mut first = true;
+                for each in proc_value.parameters.iter() {
+                    use std::fmt::Write;
+                    if first {
+                        first = false;
+                    } else {
+                        message.push_str(", ");
                     }
-                    message.push(')');
-                    defstring.clone_from(&message);
+                    let _ = write!(message, "{each}");
                 }
-
-                if let Some(ref decl) = proc.declaration {
-                    results.push(format!(
-                        "{}\n```dm\n{}/{}\n```",
-                        proclink,
-                        decl.kind.name(),
-                        defstring
-                    ));
-                }
-
-                if !proc_value.docs.is_empty() {
-                    docstring = Some(proc_value.docs.text());
-                }
+                message.push(')');
+                defstring.clone_from(&message);
             }
 
-            if scoped {
-                provided_tok = ty.parent_type_without_root();
-            } else {
-                provided_tok = ty.parent_type();
+            if let Some(ref decl) = proc.declaration {
+                results.push(format!(
+                    "{}\n```dm\n{}/{}\n```",
+                    proclink,
+                    decl.kind.name(),
+                    defstring
+                ));
+            }
+
+            if !proc_value.docs.is_empty() {
+                docstring = Some(proc_value.docs.text());
             }
         }
 
@@ -1241,39 +1226,29 @@ impl Engine {
     fn construct_var_hover(
         &self,
         var_name: &str,
-        mut provided_tok: Option<TypeRef>,
+        provided_tok: Option<TypeRef>,
         scoped: bool,
     ) -> Result<Vec<String>, jsonrpc::Error> {
         let mut results = Vec::new();
         let mut infos = String::new();
         let mut docstring: Option<String> = None;
-        while let Some(ty) = provided_tok {
-            if let Some(var) = ty.vars.get(var_name) {
-                if let Some(ref decl) = var.declaration {
-                    // First get the path of the type containing the declaration
-                    infos.push_str(
-                        format!(
-                            "[{}]({})\n",
-                            ty.pretty_path(),
-                            self.location_link(var.value.location)?
-                        )
-                        .as_str(),
-                    );
+        for (ty, var) in visible_var_chain(provided_tok, var_name, scoped) {
+            if let Some(ref decl) = var.declaration {
+                // First get the path of the type containing the declaration
+                infos.push_str(
+                    format!(
+                        "[{}]({})\n",
+                        ty.pretty_path(),
+                        self.location_link(var.value.location)?
+                    )
+                    .as_str(),
+                );
 
-                    // Next toss on the declaration itself
-                    infos.push_str(
-                        format!("```dm\nvar/{}{}\n```", decl.var_type, var_name).as_str(),
-                    );
-                }
-                if !var.value.docs.is_empty() {
-                    docstring = Some(var.value.docs.text());
-                }
+                // Next toss on the declaration itself
+                infos.push_str(format!("```dm\nvar/{}{}\n```", decl.var_type, var_name).as_str());
             }
-
-            if scoped {
-                provided_tok = ty.parent_type_without_root();
-            } else {
-                provided_tok = ty.parent_type();
+            if !var.value.docs.is_empty() {
+                docstring = Some(var.value.docs.text());
             }
         }
         if !infos.is_empty() {
@@ -1652,32 +1627,28 @@ impl Engine {
                     }
 
                     let mut infos = VecDeque::new();
-                    let mut next = Some(current);
                     let mut docstring: Option<String> = None;
-                    while let Some(current) = next {
-                        if let Some(var) = current.vars.get(last) {
-                            let constant = if let Some(ref constant) = var.value.constant {
-                                format!("\n```dm\n= {constant}\n```")
-                            } else {
-                                String::new()
-                            };
+                    for (current, var) in visible_var_chain(Some(current), last, !current.is_root()) {
+                        let constant = if let Some(ref constant) = var.value.constant {
+                            format!("\n```dm\n= {constant}\n```")
+                        } else {
+                            String::new()
+                        };
+                        infos.push_front(format!(
+                            "[{}]({}){}",
+                            current.pretty_path(),
+                            self.location_link(var.value.location)?,
+                            constant
+                        ));
+                        if let Some(ref decl) = var.declaration {
                             infos.push_front(format!(
-                                "[{}]({}){}",
-                                current.pretty_path(),
-                                self.location_link(var.value.location)?,
-                                constant
+                                "```dm\nvar/{}{}\n```",
+                                decl.var_type, last
                             ));
-                            if let Some(ref decl) = var.declaration {
-                                infos.push_front(format!(
-                                    "```dm\nvar/{}{}\n```",
-                                    decl.var_type, last
-                                ));
-                            }
-                            if !var.value.docs.is_empty() {
-                                docstring = Some(var.value.docs.text());
-                            }
                         }
-                        next = current.parent_type();
+                        if !var.value.docs.is_empty() {
+                            docstring = Some(var.value.docs.text());
+                        }
                     }
                     if !infos.is_empty() {
                         results.push(infos.into_iter().collect::<Vec<_>>().join("\n\n"));
@@ -1704,42 +1675,38 @@ impl Engine {
                     // TODO: use `idx` and show the whole list here rather than
                     // the last proc for each type
                     let mut infos = VecDeque::new();
-                    let mut next = Some(current);
                     let mut docstring: Option<String> = None;
-                    while let Some(current) = next {
-                        if let Some(proc) = current.procs.get(last) {
-                            let proc_value = proc.main_value();
-                            let mut message = format!(
-                                "[{}]({})  \n```dm\n{}(",
-                                current.pretty_path(),
-                                self.location_link(proc_value.location)?,
-                                last
-                            );
-                            let mut first = true;
-                            for each in proc_value.parameters.iter() {
-                                use std::fmt::Write;
-                                if first {
-                                    first = false;
-                                } else {
-                                    message.push_str(", ");
-                                }
-                                let _ = write!(message, "{each}");
+                    for (current, proc) in visible_proc_chain(Some(current), last, !current.is_root(), false) {
+                        let proc_value = proc.main_value();
+                        let mut message = format!(
+                            "[{}]({})  \n```dm\n{}(",
+                            current.pretty_path(),
+                            self.location_link(proc_value.location)?,
+                            last
+                        );
+                        let mut first = true;
+                        for each in proc_value.parameters.iter() {
+                            use std::fmt::Write;
+                            if first {
+                                first = false;
+                            } else {
+                                message.push_str(", ");
                             }
-                            message.push_str(")\n```");
-                            infos.push_front(message);
-                            if let Some(ref decl) = proc.declaration {
-                                infos.push_front(format!(
-                                    "```dm\n{}/{}\n```",
-                                    decl.kind.name(),
-                                    last
-                                ));
-                            }
-
-                            if !proc_value.docs.is_empty() {
-                                docstring = Some(proc_value.docs.text());
-                            }
+                            let _ = write!(message, "{each}");
                         }
-                        next = current.parent_type();
+                        message.push_str(")\n```");
+                        infos.push_front(message);
+                        if let Some(ref decl) = proc.declaration {
+                            infos.push_front(format!(
+                                "```dm\n{}/{}\n```",
+                                decl.kind.name(),
+                                last
+                            ));
+                        }
+
+                        if !proc_value.docs.is_empty() {
+                            docstring = Some(proc_value.docs.text());
+                        }
                     }
                     if !infos.is_empty() {
                         results.push(infos.into_iter().collect::<Vec<_>>().join("\n\n"));
@@ -1755,7 +1722,7 @@ impl Engine {
                         proc: None,
                     }) = self.follow_type_path(&iter, parts.as_slice())
                     {
-                        results.append(&mut self.construct_var_hover(var_name, Some(ty), false)?);
+                        results.append(&mut self.construct_var_hover(var_name, Some(ty), !ty.is_root())?);
                     }
                 },
                 Annotation::UnscopedVar(var_name) if symbol_id.is_some() => {
@@ -1764,7 +1731,7 @@ impl Engine {
                         self.find_unscoped_var(&iter, ty, proc_name, var_name)
                         && let Some(_decl) = ty.get_var_declaration(var_name)
                     {
-                        results.append(&mut self.construct_var_hover(var_name, Some(ty), false)?);
+                        results.append(&mut self.construct_var_hover(var_name, Some(ty), !ty.is_root())?);
                     }
                 },
                 Annotation::UnscopedCall(proc_name) if symbol_id.is_some() => {
@@ -1820,16 +1787,21 @@ impl Engine {
                     // at the parent type so that this is a decent shortcut for
                     // going to the parent proc.
                     // TODO: only do this if we're in a ProcHeader.
-                    let mut next = self.objtree.type_by_path(prefix);
-                    if let Some(ty) = next {
-                        next = ty.parent_type();
-                    }
-                    while let Some(ty) = next {
-                        if let Some(proc) = ty.procs.get(proc_name) {
-                            results.push(self.convert_location(proc.main_value().location, &proc.main_value().docs, &[&ty.path, "/proc/", proc_name])?);
-                            break;
-                        }
-                        next = ty.parent_type();
+                    if let Some(ty) = self.objtree.type_by_path(prefix)
+                        && let Some((ty, proc)) = visible_proc_chain(
+                            ty.parent_type_without_root(),
+                            proc_name,
+                            true,
+                            ty.hides_builtin_procs(),
+                        )
+                        .into_iter()
+                        .next()
+                    {
+                        results.push(self.convert_location(
+                            proc.main_value().location,
+                            &proc.main_value().docs,
+                            &[&ty.path, "/proc/", proc_name],
+                        )?);
                     }
                 }
             },
@@ -1849,31 +1821,29 @@ impl Engine {
             Annotation::TypePathVar(parts, var_name) => {
                 if let Some(completion::TypePathResult { ty, decl: None, proc: None }) =
                     self.follow_type_path(&iter, parts.as_slice())
+                    && let Some((ty, var)) = visible_var_chain(Some(ty), var_name, !ty.is_root())
+                        .into_iter()
+                        .next()
                 {
-                    let mut next = Some(ty);
-                    // Search the target type and its parents for the variable.
-                    while let Some(ty) = next {
-                        if let Some(var) = ty.vars.get(var_name) {
-                            results.push(self.convert_location(
-                                var.value.location,
-                                &var.value.docs,
-                                &[&ty.path, "/var/", var_name],
-                            )?);
-                            break;
-                        }
-                        next = ty.parent_type();
-                    }
+                    results.push(self.convert_location(
+                        var.value.location,
+                        &var.value.docs,
+                        &[&ty.path, "/var/", var_name],
+                    )?);
                 }
             },
             Annotation::UnscopedCall(proc_name) => {
                 let (ty, _) = self.find_type_context(&iter);
-                let mut next = ty.or_else(|| Some(self.objtree.root()));
-                while let Some(ty) = next {
-                    if let Some(proc) = ty.procs.get(proc_name) {
-                        results.push(self.convert_location(proc.main_value().location, &proc.main_value().docs, &[&ty.path, "/proc/", proc_name])?);
-                        break;
-                    }
-                    next = ty.parent_type();
+                let start = ty.or_else(|| Some(self.objtree.root()));
+                if let Some((ty, proc)) = visible_proc_chain(start, proc_name, false, false)
+                    .into_iter()
+                    .next()
+                {
+                    results.push(self.convert_location(
+                        proc.main_value().location,
+                        &proc.main_value().docs,
+                        &[&ty.path, "/proc/", proc_name],
+                    )?);
                 }
             },
             Annotation::UnscopedVar(var_name) => {
@@ -1892,23 +1862,29 @@ impl Engine {
                 }
             },
             Annotation::ScopedCall(priors, proc_name) => {
-                let mut next = self.find_scoped_type(&iter, priors);
-                while let Some(ty) = next {
-                    if let Some(proc) = ty.procs.get(proc_name) {
-                        results.push(self.convert_location(proc.main_value().location, &proc.main_value().docs, &[&ty.path, "/proc/", proc_name])?);
-                        break;
-                    }
-                    next = ty.parent_type_without_root();
+                let start = self.find_scoped_type(&iter, priors);
+                if let Some((ty, proc)) = visible_proc_chain(start, proc_name, true, false)
+                    .into_iter()
+                    .next()
+                {
+                    results.push(self.convert_location(
+                        proc.main_value().location,
+                        &proc.main_value().docs,
+                        &[&ty.path, "/proc/", proc_name],
+                    )?);
                 }
             },
             Annotation::ScopedVar(priors, var_name) => {
-                let mut next = self.find_scoped_type(&iter, priors);
-                while let Some(ty) = next {
-                    if let Some(var) = ty.vars.get(var_name) {
-                        results.push(self.convert_location(var.value.location, &var.value.docs, &[&ty.path, "/var/", var_name])?);
-                        break;
-                    }
-                    next = ty.parent_type_without_root();
+                let start = self.find_scoped_type(&iter, priors);
+                if let Some((ty, var)) = visible_var_chain(start, var_name, true)
+                    .into_iter()
+                    .next()
+                {
+                    results.push(self.convert_location(
+                        var.value.location,
+                        &var.value.docs,
+                        &[&ty.path, "/var/", var_name],
+                    )?);
                 }
             },
             Annotation::ParentCall => {
@@ -1919,13 +1895,20 @@ impl Engine {
                     // other files.
                     if idx == 0 {
                         // first proc on the type, go to the REAL parent
-                        let mut next = ty.parent_type();
-                        while let Some(ty) = next {
-                            if let Some(proc) = ty.procs.get(proc_name) {
-                                results.push(self.convert_location(proc.main_value().location, &proc.main_value().docs, &[&ty.path, "/proc/", proc_name])?);
-                                break;
-                            }
-                            next = ty.parent_type();
+                        if let Some((ty, proc)) = visible_proc_chain(
+                            ty.parent_type_without_root(),
+                            proc_name,
+                            true,
+                            ty.hides_builtin_procs(),
+                        )
+                        .into_iter()
+                        .next()
+                        {
+                            results.push(self.convert_location(
+                                proc.main_value().location,
+                                &proc.main_value().docs,
+                                &[&ty.path, "/proc/", proc_name],
+                            )?);
                         }
                     } else if let Some(proc) = ty.procs.get(proc_name) {
                         // override, go to the previous version of the proc
@@ -1979,15 +1962,12 @@ impl Engine {
                 }
             },
             Annotation::ScopedVar(priors, var_name) => {
-                let mut next = self.find_scoped_type(&iter, priors);
-                while let Some(ty) = next {
-                    if let Some(var) = ty.get().vars.get(var_name)
-                        && let Some(ref decl) = var.declaration
-                    {
-                        type_path = decl.var_type.type_path.as_slice();
-                        break;
-                    }
-                    next = ty.parent_type_without_root();
+                let start = self.find_scoped_type(&iter, priors);
+                if let Some(decl) = visible_var_chain(start, var_name, true)
+                    .into_iter()
+                    .find_map(|(_, var)| var.declaration.as_ref())
+                {
+                    type_path = decl.var_type.type_path.as_slice();
                 }
             },
         }
@@ -2146,57 +2126,51 @@ impl Engine {
                 idx = *i;
             }}
 
-            let mut next = self.find_scoped_type(&iter, priors);
-            while let Some(ty) = next {
-                if let Some(proc) = ty.procs.get(proc_name) {
-                    use std::fmt::Write;
+            let start = self.find_scoped_type(&iter, priors);
+            if let Some((ty, proc)) = visible_proc_chain(start, proc_name, !priors.is_empty(), false)
+                .into_iter()
+                .next()
+            {
+                use std::fmt::Write;
 
-                    let mut params = Vec::new();
-                    let mut label = format!("{}/{}(", ty.path, proc_name);
-                    let mut sep = "";
-                    for param in proc.main_value().parameters.iter() {
-                        for each in param.var_type.type_path.iter() {
-                            let _ = write!(label, "{sep}{each}");
-                            sep = "/";
-                        }
-                        label.push_str(sep);
-                        let start = label.len();
-                        label.push_str(&param.name);
-                        let end = label.len();
-                        sep = ", ";
-
-                        if self.client_caps.label_offset_support {
-                            params.push(ParameterInformation {
-                                label: ParameterLabel::LabelOffsets([start as u32, end as u32]),
-                                documentation: None,
-                            });
-                        } else {
-                            params.push(ParameterInformation {
-                                label: ParameterLabel::Simple(param.name.to_string()),
-                                documentation: None,
-                            });
-                        }
+                let mut params = Vec::new();
+                let mut label = format!("{}/{}(", ty.path, proc_name);
+                let mut sep = "";
+                for param in proc.main_value().parameters.iter() {
+                    for each in param.var_type.type_path.iter() {
+                        let _ = write!(label, "{sep}{each}");
+                        sep = "/";
                     }
-                    let _ = write!(label, ")");
+                    label.push_str(sep);
+                    let start = label.len();
+                    label.push_str(&param.name);
+                    let end = label.len();
+                    sep = ", ";
 
-                    result = Some(SignatureHelp {
-                        active_signature: Some(0),
-                        active_parameter: Some(idx as u32),
-                        signatures: vec![SignatureInformation {
-                            label,
-                            parameters: Some(params),
+                    if self.client_caps.label_offset_support {
+                        params.push(ParameterInformation {
+                            label: ParameterLabel::LabelOffsets([start as u32, end as u32]),
                             documentation: None,
-                            active_parameter: None,
-                        }],
-                    });
-                    break;
+                        });
+                    } else {
+                        params.push(ParameterInformation {
+                            label: ParameterLabel::Simple(param.name.to_string()),
+                            documentation: None,
+                        });
+                    }
                 }
-                next = ty.parent_type();
-                if let Some(ref n) = next
-                    && n.is_root() && !priors.is_empty()
-                {
-                    break;
-                }
+                let _ = write!(label, ")");
+
+                result = Some(SignatureHelp {
+                    active_signature: Some(0),
+                    active_parameter: Some(idx as u32),
+                    signatures: vec![SignatureInformation {
+                        label,
+                        parameters: Some(params),
+                        documentation: None,
+                        active_parameter: None,
+                    }],
+                });
             }
         }}
 
@@ -2702,4 +2676,168 @@ where
 
 fn component_to_source(component: dm::Component) -> Option<String> {
     Some(component.name().unwrap_or("dm-langserver").to_owned())
+}
+
+fn visible_var_chain<'a>(
+    start: Option<TypeRef<'a>>,
+    var_name: &str,
+    scoped: bool,
+) -> Vec<(TypeRef<'a>, &'a dm::objtree::TypeVar)> {
+    let mut out = Vec::new();
+    let mut next = start;
+    let mut hide_builtin = false;
+    while let Some(ty) = next {
+        if let Some(var) = ty.get().vars.get(var_name) {
+            let hidden = hide_builtin
+                && !ty.is_root()
+                && ty
+                    .get_var_declaration(var_name)
+                    .is_some_and(|decl| decl.location.is_builtins());
+            if !hidden {
+                out.push((ty, var));
+            }
+        }
+        hide_builtin |= ty.hides_builtin_var(var_name);
+        next = if scoped {
+            ty.parent_type_without_root()
+        } else {
+            ty.parent_type()
+        };
+    }
+    out
+}
+
+fn visible_proc_chain<'a>(
+    start: Option<TypeRef<'a>>,
+    proc_name: &str,
+    scoped: bool,
+    mut hide_procs: bool,
+) -> Vec<(TypeRef<'a>, &'a dm::objtree::TypeProc)> {
+    let mut out = Vec::new();
+    let mut next = start;
+    while let Some(ty) = next {
+        if let Some(proc) = ty.get().procs.get(proc_name) {
+            let hidden = hide_procs
+                && !ty.is_root()
+                && ty
+                    .get_proc_declaration(proc_name)
+                    .is_some_and(|decl| decl.location.is_builtins());
+            if !hidden {
+                out.push((ty, proc));
+            }
+        }
+        hide_procs |= ty.hides_builtin_procs();
+        next = if scoped {
+            ty.parent_type_without_root()
+        } else {
+            ty.parent_type()
+        };
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unscoped_and_scoped_lookups_skip_hidden_builtins() {
+        let code = "\
+var/datum/custom/loc
+/datum/custom
+\tvar/custom_field = 1
+/image
+\tloc = 5
+\tBump()
+\t\treturn 1
+/mutable_appearance/proc/test()
+\treturn loc.custom_field
+";
+        let ctx = dm::Context::default();
+        let pp = dm::preprocessor::Preprocessor::from_buffer(&ctx, "test.dm".into(), code);
+        let tree = dm::Parser::new(&ctx, pp).parse_object_tree();
+
+        let mut engine = Engine::new();
+        engine.objtree = tree.into();
+        let ma = engine.objtree.find("/mutable_appearance").unwrap();
+        let loc = dm::Location {
+            file: dm::FileId::BUILTINS,
+            line: 1,
+            column: 1,
+        };
+        let span = Span { start: loc, end: loc };
+        let annotations = [
+            (
+                span,
+                Annotation::TreeBlock(vec![ident!("mutable_appearance")]),
+            ),
+            (
+                span,
+                Annotation::ProcBody(
+                    vec![
+                        ident!("mutable_appearance"),
+                        ident!("proc"),
+                        Ident::from_static("test"),
+                    ],
+                    0,
+                ),
+            ),
+        ];
+        let iter = annotations.iter().map(|(span, ann)| (*span, ann));
+
+        let scoped = engine.find_scoped_type(&iter, &[ident!("loc")]);
+        assert_eq!(scoped.map(|ty| ty.get().path.as_str()), Some("/datum/custom"));
+        let mut completions = Vec::new();
+        engine.scoped_completions(&mut completions, &iter, &[ident!("loc")], "");
+        assert!(completions.iter().any(|c| c.label == "custom_field"));
+        assert!(!completions.iter().any(|c| c.label == "density"));
+
+        assert!(engine
+            .find_scoped_type(&iter, &[ident!("src"), ident!("loc")])
+            .is_none());
+        let mut src_loc_completions = Vec::new();
+        engine.scoped_completions(
+            &mut src_loc_completions,
+            &iter,
+            &[ident!("src"), ident!("loc")],
+            "",
+        );
+        assert!(src_loc_completions.is_empty());
+
+        let global_loc = engine.find_scoped_type(&iter, &[ident!("global"), ident!("loc")]);
+        assert_eq!(
+            global_loc.map(|ty| ty.get().path.as_str()),
+            Some("/datum/custom")
+        );
+
+        let unscoped = engine.find_unscoped_var(&iter, Some(ma), None, "loc");
+        assert!(matches!(unscoped, UnscopedVar::Variable { ty, .. } if ty.is_root()));
+
+        assert!(visible_var_chain(Some(ma), "loc", !ma.is_root()).is_empty());
+        assert_eq!(
+            visible_var_chain(Some(ma), "loc", false)
+                .into_iter()
+                .map(|(ty, _)| ty.get().path.as_str())
+                .collect::<Vec<_>>(),
+            vec![""]
+        );
+
+        let ctx_1643 = dm::Context::default();
+        ctx_1643.set_pre_516_builtins(true);
+        ctx_1643.set_mutable_appearance_without_builtin_procs(true);
+        let pp_1643 =
+            dm::preprocessor::Preprocessor::from_buffer(&ctx_1643, "test.dm".into(), code);
+        let tree_1643 = dm::Parser::new(&ctx_1643, pp_1643).parse_object_tree();
+        let ma_1643 = tree_1643.find("/mutable_appearance").unwrap();
+        assert!(visible_proc_chain(Some(ma_1643), "Bump", true, false).is_empty());
+        assert!(visible_proc_chain(Some(ma_1643), "Bump", false, false).is_empty());
+        assert!(visible_proc_chain(Some(ma_1643), "abs", true, false).is_empty());
+        assert_eq!(
+            visible_proc_chain(Some(ma_1643), "abs", false, false)
+                .into_iter()
+                .map(|(ty, _)| ty.get().path.as_str())
+                .collect::<Vec<_>>(),
+            vec![""]
+        );
+    }
 }

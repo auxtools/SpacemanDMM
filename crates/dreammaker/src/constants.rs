@@ -498,13 +498,19 @@ pub(crate) fn evaluate_all(context: &Context, tree: &mut ObjectTree) {
             if key.as_str() == "parent_type" && tree[ty].path == "/world" {
                 continue; // DreamMaker accepts and ignores it
             }
-            if !tree[ty].get_var_declaration(&key, tree).is_none_or(|x| {
-                x.var_type.is_const_evaluable()
-                    && (x.var_type.flags.is_const() || ty != TypeIndex::new(0))
-            }) {
+            let Some(decl) = tree[ty].get_var_declaration(&key, tree).cloned() else {
+                context.register_error(DMError::new(
+                    tree[ty].vars[&key].value.location,
+                    format!("undefined var '{}' on type '{}'", key, tree[ty].path),
+                ));
+                continue;
+            };
+            if !(decl.var_type.is_const_evaluable()
+                && (decl.var_type.flags.is_const() || ty != TypeIndex::new(0)))
+            {
                 continue; // skip non-constant-evaluable vars
             }
-            match constant_ident_lookup(context, tree, ty, &key, false) {
+            match constant_ident_lookup(context, tree, ty, &decl, &key, false, false) {
                 Err(err) => context.register_error(err),
                 Ok(ConstLookup::Found(_)) => {},
                 Ok(ConstLookup::Failed) => {},
@@ -531,15 +537,21 @@ fn constant_ident_lookup(
     context: &Context,
     tree: &mut ObjectTree,
     ty: TypeIndex,
+    decl: &crate::objtree::VarDeclaration,
     ident: &str,
     must_be_const: bool,
+    hide_builtin: bool,
 ) -> Result<ConstLookup, DMError> {
     // try to read the currently-set value if we can and
     // substitute that in, otherwise try to evaluate it.
     let (location, type_hint, expr, reported_here) = {
-        let Some(decl) = tree[ty].get_var_declaration(ident, tree).cloned() else {
-            return Ok(ConstLookup::Continue(None)); // definitely doesn't exist
-        };
+        if hide_builtin
+            && tree[ty]
+                .get_var_declaration(ident, tree)
+                .is_some_and(|d| d.location.is_builtins())
+        {
+            return Ok(ConstLookup::Continue(tree[ty].parent_type_index()));
+        }
 
         let type_ = &mut tree[ty];
         let parent = type_.parent_type_index();
@@ -581,7 +593,7 @@ fn constant_ident_lookup(
                             decl.var_type.flags.is_const() || ty != TypeIndex::new(0);
                         (
                             var.value.location,
-                            decl.var_type.type_path,
+                            decl.var_type.type_path.clone(),
                             expr,
                             reported_here,
                         )
@@ -1045,19 +1057,36 @@ impl<'a> ConstantFolder<'a> {
         ident: &str,
         must_be_const: bool,
     ) -> Result<Constant, DMError> {
+        let location = self.location;
+        let (Some(tree), Some(context)) = (&mut self.tree, self.context) else {
+            return Err(self.error(format!(
+                "cannot reference variable {ident:?} in this context"
+            )));
+        };
+        let Some(decl) = tree[ty].get_var_declaration(ident, tree).cloned() else {
+            return Err(self.error(format!("unknown variable: {ident}")));
+        };
         let mut idx = Some(ty);
+        let mut hide_builtin = false;
         while let Some(ty) = idx {
-            let location = self.location;
-            let (Some(tree), Some(context)) = (&mut self.tree, self.context) else {
-                return Err(self.error(format!(
-                    "cannot reference variable {ident:?} in this context"
-                )));
-            };
-            match constant_ident_lookup(context, tree, ty, ident, must_be_const)
-                .map_err(|e| e.with_location(location))?
+            match constant_ident_lookup(
+                context,
+                tree,
+                ty,
+                &decl,
+                ident,
+                must_be_const,
+                hide_builtin,
+            )
+            .map_err(|e| e.with_location(location))?
             {
                 ConstLookup::Found(v) => return Ok(v),
-                ConstLookup::Continue(i) => idx = i,
+                ConstLookup::Continue(i) => {
+                    if tree[ty].hides_builtin_var(ident) {
+                        hide_builtin = true;
+                    }
+                    idx = i;
+                },
                 ConstLookup::Failed => {
                     self.read_failed = true;
                     return Err(self.error(format!("cannot evaluate var: {ident}")));

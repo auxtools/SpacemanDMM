@@ -229,8 +229,8 @@ pub fn default_defines(defines: &mut DefineMap) {
     }
 }
 
-/// Registers BYOND built-ins into the given object tree, omitting those added
-/// in BYOND 516 when [`Context::pre_516_builtins`] is enabled.
+/// Registers BYOND built-ins into the given object tree according to the
+/// build-specific options configured on `context`.
 pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
     fn path(path: &'static [&'static str]) -> Constant {
         Constant::Prefab(Box::new(super::constants::Pop {
@@ -1245,6 +1245,51 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
         world/proc/Tick();
     };
 
+    if context.legacy_movable_image_builtins() {
+        dreammaker_macros::builtins_table! {
+            image/var/bounds = string!("32,32");
+            image/var/bound_x = int!(0);
+            image/var/bound_y = int!(0);
+            image/var/bound_width = int!(32);
+            image/var/bound_height = int!(32);
+            image/var/const/tmp/list/locs;
+            image/var/step_size = int!(32);
+            image/var/step_x = int!(0);
+            image/var/step_y = int!(0);
+            image/proc/Click(location, control, params);
+            image/proc/Cross(/*atom/movable*/O);
+            image/proc/Crossed(/*atom/movable*/O);
+            image/proc/DblClick(location, control, params);
+            image/proc/Enter(/*atom/movable*/O, /*atom*/oldloc);
+            image/proc/Entered(/*atom/movable*/Obj, /*atom*/OldLoc);
+            image/proc/Exit(/*atom/movable*/O, /*atom*/newloc);
+            image/proc/Exited(/*atom/movable*/Obj, /*atom*/newloc);
+            image/proc/MouseDown(location, control, params);
+            image/proc/MouseDrag(over_object, src_location, over_location, src_control, over_control, params);
+            image/proc/MouseDrop(over_object, src_location, over_location, src_control, over_control, params);
+            image/proc/MouseEntered(location, control, params);
+            image/proc/MouseExited(location, control, params);
+            image/proc/MouseMove(location, control, params);
+            image/proc/MouseUp(location, control, params);
+            image/proc/MouseWheel(delta_x, delta_y, location, control, params);
+            image/proc/Stat();
+            image/proc/Uncross(/*atom/movable*/O);
+            image/proc/Uncrossed(/*atom/movable*/O);
+        };
+    }
+
+    if !context.image_derived_mutable_appearance() {
+        dreammaker_macros::builtins_table! {
+            mutable_appearance/var/vis_flags = int!(0);
+            mutable_appearance/var/tmp/list/vis_locs;
+        };
+        tree.hide_builtin_vars(&["mutable_appearance"], &["contents", "loc", "x", "y", "z"]);
+    }
+
+    if context.mutable_appearance_without_builtin_procs() {
+        tree.hide_builtin_procs(&["mutable_appearance"]);
+    }
+
     if context.pre_516_builtins() {
         return;
     }
@@ -1338,6 +1383,12 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
         vector/proc/Normalize();
         vector/proc/Turn(B);
     };
+
+    if !context.image_derived_mutable_appearance() {
+        dreammaker_macros::builtins_table! {
+            mutable_appearance/var/pixloc/pixloc;
+        };
+    }
 }
 
 impl DocCollection {
@@ -1356,10 +1407,16 @@ impl DocCollection {
 /// returns the runtime value instead. Returns `None` if no built-in type
 /// above `ty` gives the var a value.
 pub fn runtime_builtin_default(ty: TypeRef, name: &str) -> Option<Constant> {
-    // Read built-in values from an object tree with no user code, so a
-    // value set on a built-in type (such as `/obj/layer = 4`) does not hide
-    // the built-in value.
-    let builtins = builtin_tree();
+    runtime_builtin_default_in(builtin_tree(), ty, name)
+}
+
+/// Like [`runtime_builtin_default`], reading built-in defaults from `builtins`
+/// (an object tree parsed with no user code for the target BYOND build).
+pub fn runtime_builtin_default_in(
+    builtins: &ObjectTree,
+    ty: TypeRef,
+    name: &str,
+) -> Option<Constant> {
     let mut current = Some(ty);
     let mut builtin = loop {
         let ty = current?;
@@ -1374,6 +1431,9 @@ pub fn runtime_builtin_default(ty: TypeRef, name: &str) -> Option<Constant> {
         }
         if let Some(var) = ty.get().vars.get(name) {
             return Some(var.value.constant.clone().unwrap_or(Constant::Null(None)));
+        }
+        if ty.hides_builtin_var(name) {
+            return None;
         }
         builtin = ty.parent_type();
     }

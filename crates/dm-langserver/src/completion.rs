@@ -101,15 +101,45 @@ fn item_documentation(docs: &dm::docs::DocCollection) -> Option<Documentation> {
     }))
 }
 
+#[derive(Default)]
+struct HiddenMask {
+    vars: Vec<&'static str>,
+    procs: bool,
+}
+
+impl HiddenMask {
+    fn hides_var(&self, ty: TypeRef, name: &str) -> bool {
+        !ty.is_root()
+            && self.vars.contains(&name)
+            && ty
+                .get_var_declaration(name)
+                .is_some_and(|decl| decl.location.is_builtins())
+    }
+
+    fn hides_proc(&self, ty: TypeRef, name: &str) -> bool {
+        !ty.is_root()
+            && self.procs
+            && ty
+                .get_proc_declaration(name)
+                .is_some_and(|decl| decl.location.is_builtins())
+    }
+
+    fn absorb(&mut self, ty: TypeRef) {
+        self.vars.extend(ty.hidden_builtin_vars());
+        self.procs |= ty.hides_builtin_procs();
+    }
+}
+
 fn items_ty<'a>(
     results: &mut Vec<CompletionItem>,
     skip: &mut HashSet<(&str, &'a str)>,
+    hidden: &HiddenMask,
     ty: TypeRef<'a>,
     query: &str,
 ) {
     // type variables
     for (name, var) in ty.get().vars.iter() {
-        if !skip.insert(("var", name)) {
+        if hidden.hides_var(ty, name) || !skip.insert(("var", name)) {
             continue;
         }
         if contains(name, query) {
@@ -119,7 +149,7 @@ fn items_ty<'a>(
 
     // procs
     for (name, proc) in ty.get().procs.iter() {
-        if !skip.insert(("proc", name)) {
+        if hidden.hides_proc(ty, name) || !skip.insert(("proc", name)) {
             continue;
         }
         if contains(name, query) {
@@ -273,10 +303,11 @@ impl Engine {
 
         let mut next = Some(ty).filter(|ty| !ty.is_root());
         let mut skip = HashSet::new();
+        let mut hidden = HiddenMask::default();
         while let Some(ty) = next {
             // override a parent's var
             for (name, var) in ty.get().vars.iter() {
-                if !skip.insert(("var", name)) {
+                if hidden.hides_var(ty, name) || !skip.insert(("var", name)) {
                     continue;
                 }
                 if contains(name, query) {
@@ -289,7 +320,7 @@ impl Engine {
 
             // override a parent's proc
             for (name, proc) in ty.get().procs.iter() {
-                if !skip.insert(("proc", name)) {
+                if hidden.hides_proc(ty, name) || !skip.insert(("proc", name)) {
                     continue;
                 }
                 if contains(name, query) {
@@ -313,6 +344,7 @@ impl Engine {
                     });
                 }
             }
+            hidden.absorb(ty);
             next = ty.parent_type();
         }
     }
@@ -367,6 +399,7 @@ impl Engine {
             }) => {
                 let mut next = Some(ty);
                 let mut skip = HashSet::new();
+                let mut hide_procs = false;
                 while let Some(ty) = next {
                     // reference a declared proc
                     for (name, proc) in ty.get().procs.iter() {
@@ -377,6 +410,9 @@ impl Engine {
                         let Some(proc_decl) = proc.declaration.as_ref() else {
                             continue;
                         };
+                        if hide_procs && proc_decl.location.is_builtins() {
+                            continue;
+                        }
                         if proc_decl.kind.is_verb() != (decl == "verb") {
                             continue;
                         }
@@ -384,6 +420,7 @@ impl Engine {
                             results.push(item_proc(ty, name, proc));
                         }
                     }
+                    hide_procs |= ty.hides_builtin_procs();
                     next = ty.parent_type_without_root();
                 }
             },
@@ -465,8 +502,10 @@ impl Engine {
         // fields
         let mut next = Some(ty);
         let mut skip = HashSet::new();
+        let mut hidden = HiddenMask::default();
         while let Some(ty) = next {
-            items_ty(results, &mut skip, ty, query);
+            items_ty(results, &mut skip, &hidden, ty, query);
+            hidden.absorb(ty);
             next = ty.parent_type();
         }
     }
@@ -482,8 +521,10 @@ impl Engine {
     {
         let mut next = self.find_scoped_type(iter, priors);
         let mut skip = HashSet::new();
+        let mut hidden = HiddenMask::default();
         while let Some(ty) = next {
-            items_ty(results, &mut skip, ty, query);
+            items_ty(results, &mut skip, &hidden, ty, query);
+            hidden.absorb(ty);
             next = ty.parent_type_without_root();
         }
     }
@@ -493,4 +534,64 @@ pub struct TypePathResult<'a> {
     pub ty: TypeRef<'a>,
     pub decl: Option<&'static str>,
     pub proc: Option<(&'a str, &'a ProcValue)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn collect_scoped(tree: &dm::objtree::ObjectTree, path: &str) -> Vec<String> {
+        let mut results = Vec::new();
+        let mut skip = HashSet::new();
+        let mut hidden = HiddenMask::default();
+        let mut next = tree.find(path);
+        while let Some(ty) = next {
+            items_ty(&mut results, &mut skip, &hidden, ty, "");
+            hidden.absorb(ty);
+            next = ty.parent_type_without_root();
+        }
+        results.into_iter().map(|item| item.label).collect()
+    }
+
+    #[test]
+    fn completions_omit_hidden_builtins_and_keep_user_members() {
+        let code = "/image/var/u_img = 1\n/image/proc/p_img()\n/mutable_appearance/sub\n";
+        let ctx = dm::Context::default();
+        let pp = dm::preprocessor::Preprocessor::from_buffer(&ctx, "test.dm".into(), code);
+        let tree = dm::Parser::new(&ctx, pp).parse_object_tree();
+
+        for path in ["/mutable_appearance", "/mutable_appearance/sub"] {
+            let labels = collect_scoped(&tree, path);
+            for hidden in ["contents", "loc", "x", "y", "z"] {
+                assert!(!labels.iter().any(|l| l == hidden), "{path}: {hidden}");
+            }
+            for present in [
+                "vis_flags",
+                "vis_locs",
+                "pixloc",
+                "alpha",
+                "u_img",
+                "p_img",
+                "New",
+            ] {
+                assert!(labels.iter().any(|l| l == present), "{path}: {present}");
+            }
+        }
+
+        let ctx_1643 = dm::Context::default();
+        ctx_1643.set_pre_516_builtins(true);
+        ctx_1643.set_mutable_appearance_without_builtin_procs(true);
+        let pp_1643 =
+            dm::preprocessor::Preprocessor::from_buffer(&ctx_1643, "test.dm".into(), code);
+        let tree_1643 = dm::Parser::new(&ctx_1643, pp_1643).parse_object_tree();
+        let labels_1643 = collect_scoped(&tree_1643, "/mutable_appearance/sub");
+        for hidden_proc in ["New", "Del", "Read", "Topic", "Write", "Bump", "Move"] {
+            assert!(
+                !labels_1643.iter().any(|l| l == hidden_proc),
+                "1643: {hidden_proc}"
+            );
+        }
+        assert!(labels_1643.iter().any(|l| l == "p_img"));
+        assert!(labels_1643.iter().any(|l| l == "u_img"));
+    }
 }

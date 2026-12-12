@@ -35,12 +35,12 @@ impl ReferencesTable {
                 },
             );
             for (name, var) in ty.vars.iter() {
-                if let Some(decl) = ty.get_var_declaration(name) {
+                if let Some(decl) = member_var_declaration(ty, name) {
                     tab.impl_symbol(decl.id, var.value.location);
                 }
             }
             for (name, proc) in ty.procs.iter() {
-                if let Some(decl) = ty.get_proc_declaration(name) {
+                if let Some(decl) = member_proc_declaration(ty, name) {
                     tab.impl_symbol(decl.id, proc.value.first().unwrap().location);
                 }
             }
@@ -50,7 +50,7 @@ impl ReferencesTable {
             for (name, var) in ty.vars.iter() {
                 if let Some(ref expr) = var.value.expression {
                     let mut walk = WalkProc::from_ty(&mut tab, objtree, ty);
-                    let type_hint = match ty.get_var_declaration(name) {
+                    let type_hint = match member_var_declaration(ty, name) {
                         Some(decl) => walk
                             .static_type(decl.location, decl.var_type.type_path.as_slice())
                             .basic_type(),
@@ -726,22 +726,26 @@ impl<'o> WalkProc<'o> {
         typepath: Option<TypeRef<'o>>,
         args: &'o Option<Box<[Expression]>>,
     ) -> StaticType<'o> {
+        let args = args.as_ref().map_or(&[][..], |v| &v[..]);
         if let Some(typepath) = typepath {
-            if let Some(new_proc) = typepath.get_proc("New") {
+            if let Some(new_proc) = member_proc(typepath, "New") {
                 self.visit_call(
                     location,
                     typepath,
                     new_proc,
-                    args.as_ref().map_or(&[], |v| &v[..]),
+                    args,
                     // New calls are exact: `new /datum()` will always call
                     // `/datum/New()` and never an override.
                     true,
                 );
+            } else {
+                self.visit_arguments(location, args);
             }
             // If we had a diagnostic context here, we'd error for
             // types other than `/list`, which has no `New()`.
             StaticType::Type(typepath)
         } else {
+            self.visit_arguments(location, args);
             StaticType::None
         }
     }
@@ -750,7 +754,8 @@ impl<'o> WalkProc<'o> {
         if let Some(nav) = self.ty.navigate_path(prefab.path.as_slice()) {
             // Use the proc if there was one of those
             if let NavigatePathResult::ProcPath(proc, _) = nav {
-                if let Some(decl) = nav.ty().get_proc_declaration(proc.name()) {
+                let receiver = proc_path_receiver(self.ty, prefab.path.as_slice()).unwrap_or(nav.ty());
+                if let Some(decl) = member_proc_declaration(receiver, proc.name()) {
                     self.tab.use_symbol(decl.id, location);
                 }
             } else {
@@ -759,7 +764,7 @@ impl<'o> WalkProc<'o> {
                 // Use the prefab's vars
                 for (key, expr) in prefab.vars.iter() {
                     let mut type_hint = None;
-                    if let Some(decl) = nav.ty().get_var_declaration(key) {
+                    if let Some(decl) = member_var_declaration(nav.ty(), key) {
                         self.tab.use_symbol(decl.id, location);
                         type_hint = self
                             .static_type(location, decl.var_type.type_path.as_slice())
@@ -781,7 +786,7 @@ impl<'o> WalkProc<'o> {
         name: &'o str,
     ) -> StaticType<'o> {
         if let Some(ty) = lhs.basic_type() {
-            if let Some(decl) = ty.get_var_declaration(name) {
+            if let Some(decl) = member_var_declaration(ty, name) {
                 self.tab.use_symbol(decl.id, location);
                 self.static_type(location, decl.var_type.type_path.as_slice())
             } else {
@@ -813,7 +818,7 @@ impl<'o> WalkProc<'o> {
             Follow::StaticField(name) => self.visit_field(location, lhs, name),
             Follow::Call(_, name, arguments) => {
                 if let Some(ty) = lhs.basic_type() {
-                    if let Some(proc) = ty.get_proc(name) {
+                    if let Some(proc) = member_proc(ty, name) {
                         self.visit_call(location, ty, proc, arguments, false)
                     } else {
                         self.visit_arguments(location, arguments);
@@ -826,7 +831,7 @@ impl<'o> WalkProc<'o> {
             },
             Follow::ProcReference(name) => {
                 if let Some(ty) = lhs.basic_type()
-                    && let Some(decl) = ty.get_proc_declaration(name)
+                    && let Some(decl) = member_proc_declaration(ty, name)
                 {
                     self.tab.use_symbol(decl.id, location);
                 }
@@ -941,5 +946,84 @@ impl<'o> WalkProc<'o> {
         } else {
             StaticType::None
         }
+    }
+}
+
+fn member_var_declaration<'o>(ty: TypeRef<'o>, name: &str) -> Option<VarDeclarationRef<'o>> {
+    ty.get_var_declaration(name)
+        .filter(|decl| ty.is_root() || !decl.ty().is_root())
+}
+
+fn member_proc<'o>(ty: TypeRef<'o>, name: &str) -> Option<ProcRef<'o>> {
+    ty.get_proc(name)
+        .filter(|proc| ty.is_root() || !proc.ty().is_root())
+}
+
+fn member_proc_declaration<'o>(ty: TypeRef<'o>, name: &str) -> Option<&'o ProcDeclaration> {
+    member_proc(ty, name).and_then(|_| ty.get_proc_declaration(name))
+}
+
+fn proc_path_receiver<'o>(
+    start: TypeRef<'o>,
+    pieces: &[(PathOp, Ident)],
+) -> Option<TypeRef<'o>> {
+    let idx = pieces
+        .iter()
+        .position(|(_, name)| ProcDeclKind::from_name(name.as_str()).is_some())?;
+    let mut current = if let Some(&(PathOp::Slash, _)) = pieces.first() {
+        start.tree().root()
+    } else {
+        start
+    };
+    for &(op, ref name) in &pieces[..idx] {
+        current = current.navigate(op, name.as_str())?;
+    }
+    Some(current)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scoped_member_references_do_not_fall_back_to_globals() {
+        let code = "\
+var/loc = 1
+/mutable_appearance/proc/check(mutable_appearance/m)
+\tvar/a = m.loc
+\tvar/b = loc
+\tvar/c = global.loc
+\tvar/d = m.abs(-1)
+\tvar/e = abs(-1)
+\tvar/f = /mutable_appearance/proc/abs
+\tvar/g = /proc/abs
+\tvar/h = new /mutable_appearance(loc)
+\treturn a + b + c + d + e + f + g + h
+";
+        let ctx = dm::Context::default();
+        ctx.set_pre_516_builtins(true);
+        ctx.set_mutable_appearance_without_builtin_procs(true);
+        let pp = dm::preprocessor::Preprocessor::from_buffer(&ctx, "test.dm".into(), code);
+        let indents = dm::IndentProcessor::new(&ctx, pp);
+        let mut parser = dm::Parser::new(&ctx, indents);
+        parser.enable_procs();
+        let tree = parser.parse_object_tree();
+        let refs = ReferencesTable::new(&tree);
+
+        let global_loc = tree.root().get_var_declaration("loc").unwrap().id;
+        let loc_lines: Vec<u32> = refs
+            .find_references(global_loc, false)
+            .iter()
+            .map(|l| l.line)
+            .collect();
+        assert_eq!(loc_lines, vec![4, 5, 10]);
+
+        let global_abs = tree.root().get_proc_declaration("abs").unwrap().id;
+        let abs_lines: Vec<u32> = refs
+            .find_references(global_abs, false)
+            .iter()
+            .map(|l| l.line)
+            .collect();
+        assert_eq!(abs_lines, vec![7, 9]);
     }
 }

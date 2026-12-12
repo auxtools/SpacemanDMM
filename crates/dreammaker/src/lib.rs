@@ -35,7 +35,7 @@ pub mod objtree;
 mod parser;
 pub mod preprocessor;
 
-pub use builtins::runtime_builtin_default;
+pub use builtins::{runtime_builtin_default, runtime_builtin_default_in};
 pub use error::*;
 #[doc(hidden)]
 pub use indents::IndentProcessor;

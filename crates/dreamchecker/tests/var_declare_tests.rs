@@ -102,3 +102,26 @@ fn var_redec_builtin() {
         (2, 5, "/obj/subtype redeclares var \"name\""),
     ]);
 }
+
+#[test]
+fn mutable_appearance_may_declare_hidden_image_builtins() {
+    let code = r##"
+/mutable_appearance
+    var/loc = 1
+/mutable_appearance/sub
+    var/x = 2
+"##
+    .trim();
+    check_errors_match(code, &[]);
+
+    let sub_loc = r##"
+/mutable_appearance/sub
+    var/loc = 1
+    var/alpha = 2
+"##
+    .trim();
+    #[rustfmt::skip]
+    check_errors_match(sub_loc, &[
+        (3, 15, "/mutable_appearance/sub redeclares var \"alpha\""),
+    ]);
+}
