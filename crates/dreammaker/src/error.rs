@@ -864,7 +864,7 @@ impl Context {
 // Location handling
 
 /// File, line, and column information for an error.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, GetSize, Serialize)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, GetSize, Serialize)]
 pub struct Location {
     /// The index into the file table.
     pub file: FileId,

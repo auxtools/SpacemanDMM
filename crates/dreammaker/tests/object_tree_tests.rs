@@ -856,3 +856,260 @@ var/const/x = 42
     assert_eq!(errors(&ctx), ["4: unknown variable: x"]);
     assert!(tree.expect("/mutable_appearance").get_value("x").is_none());
 }
+
+#[test]
+fn var_declaration_syntax_records_paths_blocks_and_leading_slash() {
+    let (_, tree) = parse(
+        "
+/var/global/list/abs_inline = 1
+var/global/list/rel_inline = 2
+/var
+\tlist/abs_block_list = 3
+\tabs_block_plain = 4
+\tglobal
+\t\tbare_slash_nested = 5
+/var { bare_slash_brace = 6 }
+/var/global
+\tabs_global_block = 7
+/var/global { abs_global_brace = 8 }
+/var/global/list
+\tabs_global_list_block = 9
+var
+\tlist/nested_a = 10
+\tglobal
+\t\tlist/nested_b = 11
+var/global/list
+\trep_a = 12
+\tlist/rep_b = 13
+\trep_arr[5]
+var/global
+\tsep1_a = 14
+var/global
+\tsep2_a = 15
+var/global { list/brace_a = 16; brace_b = 17; list/brace_c = 18 }
+var/list/semi_a = 19; /var/global/semi_b = 20
+/var/global/list/no_init
+var/global/list/no_init_arr[3]
+/obj/var/obj_inline = 21
+/obj/var
+\tstatic/obj_block = 22
+abs_inline = 99
+/obj/obj_inline = 100
+",
+    );
+
+    let syntax = |type_path: &str, var_name: &str| {
+        let ty = if type_path.is_empty() {
+            tree.root()
+        } else {
+            tree.expect(type_path)
+        };
+        ty.get().vars[var_name]
+            .declaration
+            .as_ref()
+            .expect("missing var declaration")
+            .syntax
+            .clone()
+    };
+    fn parts(s: &dm::objtree::VarDeclarationSyntax) -> Vec<(&str, u32, u16)> {
+        s.path
+            .iter()
+            .map(|(ident, loc)| (ident.as_str(), loc.line, loc.column))
+            .collect()
+    }
+    let line_col =
+        |block: Option<dm::objtree::VarBlock>| block.map(|b| (b.location.line, b.location.column));
+
+    // Built-in declaration keeps empty default syntax metadata.
+    let builtin_name = tree
+        .expect("/atom")
+        .get_var_declaration("name")
+        .expect("atom/name");
+    assert_eq!(builtin_name.syntax, Default::default());
+
+    // Inline absolute root global, preserved after later override `abs_inline = 99`.
+    let abs_inline = syntax("", "abs_inline");
+    assert!(abs_inline.absolute);
+    assert_eq!(abs_inline.block, None);
+    assert_eq!(parts(&abs_inline), [("global", 1, 6), ("list", 1, 13)]);
+
+    // Inline relative root global.
+    let rel_inline = syntax("", "rel_inline");
+    assert!(!rel_inline.absolute);
+    assert_eq!(rel_inline.block, None);
+    assert_eq!(parts(&rel_inline), [("global", 2, 5), ("list", 2, 12)]);
+
+    // Bare `/var` blocks (indented, braced, or with nested sub-blocks) are NOT absolute,
+    // while `/var/<component>` blocks propagate `absolute: true` and shared block locations.
+    let abs_block_list = syntax("", "abs_block_list");
+    let abs_block_plain = syntax("", "abs_block_plain");
+    let bare_slash_nested = syntax("", "bare_slash_nested");
+    let bare_slash_brace = syntax("", "bare_slash_brace");
+    assert!(!abs_block_list.absolute);
+    assert!(!abs_block_plain.absolute);
+    assert!(!bare_slash_nested.absolute);
+    assert!(!bare_slash_brace.absolute);
+    assert_eq!(line_col(abs_block_list.block), Some((3, 1)));
+    assert_eq!(abs_block_list.block, abs_block_plain.block);
+    assert_eq!(abs_block_list.block, bare_slash_nested.block);
+    assert_eq!(line_col(bare_slash_brace.block), Some((8, 1)));
+    assert_eq!(parts(&abs_block_list), [("list", 4, 2)]);
+    assert_eq!(parts(&abs_block_plain), []);
+    assert_eq!(parts(&bare_slash_nested), [("global", 6, 2)]);
+    assert_eq!(parts(&bare_slash_brace), []);
+
+    let abs_global_block = syntax("", "abs_global_block");
+    let abs_global_brace = syntax("", "abs_global_brace");
+    let abs_global_list_block = syntax("", "abs_global_list_block");
+    assert!(abs_global_block.absolute);
+    assert!(abs_global_brace.absolute);
+    assert!(abs_global_list_block.absolute);
+    assert_eq!(line_col(abs_global_block.block), Some((9, 1)));
+    assert_eq!(line_col(abs_global_brace.block), Some((11, 1)));
+    assert_eq!(line_col(abs_global_list_block.block), Some((12, 1)));
+    assert_eq!(parts(&abs_global_block), [("global", 9, 6)]);
+    assert_eq!(parts(&abs_global_brace), [("global", 11, 6)]);
+    assert_eq!(
+        parts(&abs_global_list_block),
+        [("global", 12, 6), ("list", 12, 13)]
+    );
+
+    // Nested `var` -> `global` block shares outer `var` block location and keeps each segment's location.
+    let nested_a = syntax("", "nested_a");
+    let nested_b = syntax("", "nested_b");
+    assert!(!nested_a.absolute);
+    assert!(!nested_b.absolute);
+    assert_eq!(line_col(nested_a.block), Some((14, 1)));
+    assert_eq!(nested_a.block, nested_b.block);
+    assert_eq!(parts(&nested_a), [("list", 15, 2)]);
+    assert_eq!(parts(&nested_b), [("global", 16, 2), ("list", 17, 3)]);
+
+    // Repeated prefix segments are preserved raw, and array suffixes do not inject `list`.
+    let rep_a = syntax("", "rep_a");
+    let rep_b = syntax("", "rep_b");
+    let rep_arr = syntax("", "rep_arr");
+    assert_eq!(line_col(rep_a.block), Some((18, 1)));
+    assert_eq!(rep_a.block, rep_b.block);
+    assert_eq!(rep_a.block, rep_arr.block);
+    assert_eq!(parts(&rep_a), [("global", 18, 5), ("list", 18, 12)]);
+    assert_eq!(
+        parts(&rep_b),
+        [("global", 18, 5), ("list", 18, 12), ("list", 20, 2)]
+    );
+    assert_eq!(parts(&rep_arr), [("global", 18, 5), ("list", 18, 12)]);
+
+    // Separate identical `var/global` blocks have distinct block locations.
+    let sep1 = syntax("", "sep1_a");
+    let sep2 = syntax("", "sep2_a");
+    assert_eq!(line_col(sep1.block), Some((22, 1)));
+    assert_eq!(line_col(sep2.block), Some((24, 1)));
+    assert_ne!(sep1.block, sep2.block);
+
+    // Single-line brace + semicolon `var` block keeps distinct columns on the same line.
+    let brace_a = syntax("", "brace_a");
+    let brace_b = syntax("", "brace_b");
+    let brace_c = syntax("", "brace_c");
+    assert_eq!(line_col(brace_a.block), Some((26, 1)));
+    assert_eq!(brace_a.block, brace_b.block);
+    assert_eq!(brace_a.block, brace_c.block);
+    assert_eq!(parts(&brace_a), [("global", 26, 5), ("list", 26, 14)]);
+    assert_eq!(parts(&brace_b), [("global", 26, 5)]);
+    assert_eq!(parts(&brace_c), [("global", 26, 5), ("list", 26, 47)]);
+
+    // Semicolon-separated inline declarations keep independent leading-slash status.
+    let semi_a = syntax("", "semi_a");
+    let semi_b = syntax("", "semi_b");
+    assert!(!semi_a.absolute);
+    assert_eq!(semi_a.block, None);
+    assert_eq!(parts(&semi_a), [("list", 27, 5)]);
+    assert!(semi_b.absolute);
+    assert_eq!(semi_b.block, None);
+    assert_eq!(parts(&semi_b), [("global", 27, 28)]);
+
+    // Contentless declarations (with and without array suffixes).
+    let no_init = syntax("", "no_init");
+    let no_init_arr = syntax("", "no_init_arr");
+    assert!(no_init.absolute);
+    assert_eq!(no_init.block, None);
+    assert_eq!(parts(&no_init), [("global", 28, 6), ("list", 28, 13)]);
+    assert!(!no_init_arr.absolute);
+    assert_eq!(no_init_arr.block, None);
+    assert_eq!(parts(&no_init_arr), [("global", 29, 5), ("list", 29, 12)]);
+
+    // Type-scoped `/obj/var/...` declarations never classify as absolute root globals,
+    // and syntax is preserved across `/obj/obj_inline = 100`.
+    let obj_inline = syntax("/obj", "obj_inline");
+    let obj_block = syntax("/obj", "obj_block");
+    assert!(!obj_inline.absolute);
+    assert_eq!(obj_inline.block, None);
+    assert_eq!(parts(&obj_inline), []);
+    assert!(!obj_block.absolute);
+    assert_eq!(line_col(obj_block.block), Some((31, 1)));
+    assert_eq!(parts(&obj_block), [("static", 32, 2)]);
+}
+
+#[test]
+fn var_declaration_syntax_follows_macros() {
+    let (_, tree) = parse(
+        "
+#define ABS_LIST(name) /var/global/list/name = list()
+#define VAR_BLOCK var/global
+#define PAIR /var/z = list(1); /var/a = list(2)
+#define TWO_BLOCKS var/global { list/b1_a = list(1); b1_b = list(2) }; var/global { list/b2_a = list(3); b2_b = list(4) }
+#define MIX var/mix_a = list(1); var/mix_b = list(2); var { mix_c = list(3) }
+ABS_LIST(from_macro)
+VAR_BLOCK
+\tlist/in_macro_block = list()
+PAIR
+TWO_BLOCKS
+MIX
+",
+    );
+
+    let root = tree.root();
+    let syntax = |name: &str| &root.get().vars[name].declaration.as_ref().unwrap().syntax;
+    let from_macro = syntax("from_macro");
+    assert!(from_macro.absolute);
+    assert_eq!(from_macro.block, None);
+    let from_macro_parts: Vec<&str> = from_macro.path.iter().map(|(i, _)| i.as_str()).collect();
+    assert_eq!(from_macro_parts, ["global", "list"]);
+
+    let in_macro_block = syntax("in_macro_block");
+    assert!(!in_macro_block.absolute);
+    assert_eq!(
+        in_macro_block
+            .block
+            .map(|b| (b.location.line, b.location.column)),
+        Some((7, 1))
+    );
+    let block_parts: Vec<&str> = in_macro_block
+        .path
+        .iter()
+        .map(|(i, _)| i.as_str())
+        .collect();
+    assert_eq!(block_parts, ["global", "list"]);
+
+    let z = syntax("z");
+    let a = syntax("a");
+    assert!(z.absolute && a.absolute);
+    assert!(z.parse_order < a.parse_order);
+
+    let b1_a = syntax("b1_a");
+    let b1_b = syntax("b1_b");
+    let b2_a = syntax("b2_a");
+    let b2_b = syntax("b2_b");
+    assert_eq!(b1_a.block, b1_b.block);
+    assert_eq!(b2_a.block, b2_b.block);
+    assert_ne!(b1_a.block, b2_a.block);
+    assert!(b1_a.block.unwrap().parse_order < b2_a.block.unwrap().parse_order);
+    assert!(b1_a.parse_order < b1_b.parse_order);
+    assert!(b1_b.parse_order < b2_a.parse_order);
+    assert!(b2_a.parse_order < b2_b.parse_order);
+
+    let mix_a = syntax("mix_a");
+    let mix_b = syntax("mix_b");
+    let mix_c = syntax("mix_c");
+    assert!(mix_a.parse_order < mix_b.parse_order);
+    assert!(mix_b.parse_order < mix_c.block.unwrap().parse_order);
+    assert!(mix_c.block.unwrap().parse_order < mix_c.parse_order);
+}

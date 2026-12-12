@@ -56,11 +56,39 @@ impl SymbolIdSource {
 
 pub type Vars = IndexMap<Ident, Constant, RandomState>;
 
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, GetSize)]
+pub struct VarBlock {
+    pub location: Location,
+    /// Order in which this `var` block was opened in the object tree.
+    pub parse_order: u32,
+}
+
+#[derive(Debug, Clone, Default, Eq, PartialEq, GetSize)]
+pub struct VarDeclarationSyntax {
+    /// Whether this root-level `var` declaration had an explicit leading `/`
+    /// with at least one path component after `var` in the same path entry
+    /// (such as `/var/x`, `/var/global { x }`, or `/var/global/list\n\tx`).
+    /// Bare `/var` blocks (`/var\n\tx`, `/var { x }`, `/var\n\tglobal\n\t\tx`)
+    /// are not absolute.
+    pub absolute: bool,
+    /// Enclosing `var` block header, if this declaration was written inside a
+    /// `var` block rather than on its own `var/...` line.
+    pub block: Option<VarBlock>,
+    /// Raw path components between `var` and the variable name, each paired
+    /// with the location where that component appeared.
+    pub path: Box<[(Ident, Location)]>,
+    /// Order in which this variable declaration was registered in the object
+    /// tree, following parse order across `#include` directives and macro
+    /// expansions.
+    pub parse_order: u32,
+}
+
 #[derive(Debug, Clone, GetSize)]
 pub struct VarDeclaration {
     pub var_type: VarType,
     pub location: Location,
     pub id: SymbolId,
+    pub syntax: VarDeclarationSyntax,
 }
 
 #[derive(Debug, Clone, GetSize)]
@@ -992,6 +1020,7 @@ pub struct ObjectTreeBuilder {
     symbols: SymbolIdSource,
     procs_registered: u32,
     types_named: u32,
+    var_syntax_order: u32,
 }
 
 impl Default for ObjectTreeBuilder {
@@ -1023,6 +1052,7 @@ impl Default for ObjectTreeBuilder {
             symbols,
             procs_registered: 0,
             types_named: 0,
+            var_syntax_order: 0,
         }
     }
 }
@@ -1436,6 +1466,16 @@ impl ObjectTreeBuilder {
             .and_then(|var| var.declaration.as_ref())
     }
 
+    pub(crate) fn allocate_var_block(&mut self, location: Location) -> VarBlock {
+        let parse_order = self.var_syntax_order;
+        self.var_syntax_order += 1;
+        VarBlock {
+            location,
+            parse_order,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn declare_var(
         &mut self,
         ty: TypeIndex,
@@ -1443,9 +1483,12 @@ impl ObjectTreeBuilder {
         location: Location,
         docs: DocCollection,
         var_type: VarType,
+        mut syntax: VarDeclarationSyntax,
         expression: Option<Expression>,
     ) -> &mut TypeVar {
         let id = self.symbols.allocate();
+        syntax.parse_order = self.var_syntax_order;
+        self.var_syntax_order += 1;
         self.insert_var(
             ty,
             name,
@@ -1461,6 +1504,7 @@ impl ObjectTreeBuilder {
                 var_type,
                 location,
                 id,
+                syntax,
             }),
         )
     }
@@ -1664,6 +1708,7 @@ impl ObjectTreeBuilder {
                         },
                         location,
                         id: self.symbols.allocate(),
+                        syntax: VarDeclarationSyntax::default(),
                     })
                 } else {
                     None

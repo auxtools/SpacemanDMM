@@ -9,7 +9,7 @@ use crate::annotation::{Annotation, AnnotationTree};
 use crate::ast::*;
 use crate::docs::{DocCollection, DocComment, DocTarget};
 use crate::lexer::{LocatedToken, Punctuation, StringKind, Token};
-use crate::objtree::{ObjectTree, ObjectTreeBuilder, TypeIndex};
+use crate::objtree::{ObjectTree, ObjectTreeBuilder, TypeIndex, VarBlock, VarDeclarationSyntax};
 use crate::{Context, DMError, FileId, HasLocation, Location, Severity};
 
 // ----------------------------------------------------------------------------
@@ -31,6 +31,24 @@ fn try_another<T>() -> Status<T> {
 }
 
 const SUCCESS: Status<()> = Ok(Some(()));
+
+#[derive(Clone, Debug)]
+struct VarDeclContext {
+    absolute: bool,
+    block: Option<VarBlock>,
+    path: Vec<(Ident, Location)>,
+}
+
+impl VarDeclContext {
+    fn finish(self) -> VarDeclarationSyntax {
+        VarDeclarationSyntax {
+            absolute: self.absolute,
+            block: self.block,
+            path: self.path.into_boxed_slice(),
+            parse_order: 0,
+        }
+    }
+}
 
 /// One alternative in a "got X, expected one of: ..." error.
 /// We only format when the error happens since alternatives are recorded for every token.
@@ -783,7 +801,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
     // Object tree - root
 
     fn root(&mut self) -> Status<()> {
-        self.tree_entries(self.tree.root_index(), None, None, Token::Eof)
+        self.tree_entries(self.tree.root_index(), None, None, None, Token::Eof)
     }
 
     fn tree_entries(
@@ -791,6 +809,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         current: TypeIndex,
         proc_builder: Option<ProcDeclBuilder>,
         var_type: Option<VarTypeBuilder>,
+        var_decl: Option<VarDeclContext>,
         terminator: Token,
     ) -> Status<()> {
         loop {
@@ -817,7 +836,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 tok if tok == &terminator => break,
                 Token![;] => continue,
             } else {
-                require!(self.tree_entry(current, proc_builder, var_type.clone()));
+                require!(self.tree_entry(current, proc_builder, var_type.clone(), var_decl.clone()));
             });
         }
         SUCCESS
@@ -827,6 +846,19 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
     // Object tree - types
 
     fn tree_path(&mut self, always_absolute: bool) -> Status<(bool, Vec<Ident>)> {
+        let Some((absolute, parts)) = self.tree_path_located(always_absolute)? else {
+            return Ok(None);
+        };
+        success((
+            absolute,
+            parts.into_iter().map(|(ident, _)| ident).collect(),
+        ))
+    }
+
+    fn tree_path_located(
+        &mut self,
+        always_absolute: bool,
+    ) -> Status<(bool, Vec<(Ident, Location)>)> {
         // path :: '/'? ident ('/' ident?)*
 
         // handle leading slash
@@ -835,15 +867,19 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         let mut slash_loc = self.location;
 
         // 2 is ~66.0%, 4 is ~83.4%, 8 is ~99.9%
-        let mut parts: Vec<Ident> = Vec::with_capacity(2);
+        let mut parts: Vec<(Ident, Location)> = Vec::with_capacity(2);
         // expect at least one ident
+        let part_loc = self.updated_location();
         match self.ident_in_seq(parts.len())? {
-            Some(i) => parts.push(i),
+            Some(i) => parts.push((i, part_loc)),
             None if !(absolute || spurious_lead) => return Ok(None),
             None => {
                 slash_loc.column += 1;
                 self.annotate_precise(slash_loc..slash_loc, || {
-                    Annotation::IncompleteTreePath(absolute, parts.clone())
+                    Annotation::IncompleteTreePath(
+                        absolute,
+                        parts.iter().map(|(i, _)| i.clone()).collect(),
+                    )
                 });
                 self.context
                     .register_error(self.error("path has no effect"));
@@ -853,25 +889,32 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         // followed by ('/' ident)*
         while self.slash()?.is_some() {
             let mut slash_loc = self.location;
+            let part_loc = self.updated_location();
             if let Some(i) = self.ident_in_seq(parts.len())? {
-                parts.push(i);
+                parts.push((i, part_loc));
             } else {
                 // .../operator/<non-ident> = ... / "operator/"
                 // but .../operator/ident = ... / "operator" / "ident"
-                let last: &mut Ident = parts.last_mut().unwrap();
+                let (last, _) = parts.last_mut().unwrap();
                 if *last == ident!("operator") {
                     *last = ident!("operator/");
                 }
 
                 slash_loc.column += 1;
                 self.annotate_precise(slash_loc..slash_loc, || {
-                    Annotation::IncompleteTreePath(absolute || always_absolute, parts.clone())
+                    Annotation::IncompleteTreePath(
+                        absolute || always_absolute,
+                        parts.iter().map(|(i, _)| i.clone()).collect(),
+                    )
                 });
             }
         }
 
         self.annotate(start, || {
-            Annotation::TreePath(absolute || always_absolute, parts.clone())
+            Annotation::TreePath(
+                absolute || always_absolute,
+                parts.iter().map(|(i, _)| i.clone()).collect(),
+            )
         });
         success((absolute, parts))
     }
@@ -916,14 +959,25 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         current: &mut TypeIndex,
         proc_builder: &mut Option<ProcDeclBuilder>,
         var_type: &mut Option<VarTypeBuilder>,
+        var_decl: &mut Option<VarDeclContext>,
         path_len: usize,
         absolute: bool,
+        has_following: bool,
         relative_type_location: &mut Option<Location>,
         each: &Ident,
+        each_loc: Location,
     ) {
         if *each == ident!("var") {
             *var_type = Some(VarTypeBuilder::default());
+            *var_decl = Some(VarDeclContext {
+                absolute: absolute && has_following && *current == self.tree.root_index(),
+                block: None,
+                path: Vec::new(),
+            });
         } else if let Some(var_type) = var_type.as_mut() {
+            if let Some(var_decl) = var_decl.as_mut() {
+                var_decl.path.push((each.to_owned(), each_loc));
+            }
             if let Some(flag) = VarTypeFlags::from_ident(each) {
                 var_type.flags |= flag;
             } else {
@@ -966,6 +1020,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         mut current: TypeIndex,
         mut proc_builder: Option<ProcDeclBuilder>,
         mut var_type: Option<VarTypeBuilder>,
+        mut var_decl: Option<VarDeclContext>,
     ) -> Status<()> {
         // tree_entry :: path ';'
         // tree_entry :: path '{' tree_entry* '}'
@@ -997,10 +1052,11 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         }
 
         // read and calculate the current path
+        let path_start = self.updated_location();
         let (absolute, mut path) = if docs.is_empty() && !garbage {
-            leading!(self.tree_path(false))
+            leading!(self.tree_path_located(false))
         } else {
-            require!(self.tree_path(false))
+            require!(self.tree_path_located(false))
         };
 
         if absolute && current != self.tree.root_index() {
@@ -1017,7 +1073,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         }
 
         let path_len = path.len();
-        let Some((last_part, traverse)) = path.split_last_mut() else {
+        let Some(((last_part, last_loc), traverse)) = path.split_last_mut() else {
             self.error("tree entry appears to have no name")
                 .register(self.context);
             return SUCCESS;
@@ -1034,15 +1090,18 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
             };
         }
 
-        for each in traverse {
+        for (each, each_loc) in traverse {
             self.traverse_tree(
                 &mut current,
                 &mut proc_builder,
                 &mut var_type,
+                &mut var_decl,
                 path_len,
                 absolute,
+                true,
                 &mut relative_type_location,
                 each,
+                *each_loc,
             );
         }
 
@@ -1077,11 +1136,18 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                     &mut current,
                     &mut proc_builder,
                     &mut var_type,
+                    &mut var_decl,
                     path_len,
                     absolute,
+                    false,
                     &mut relative_type_location,
                     last_part,
+                    *last_loc,
                 );
+                if let Some(ctx) = var_decl.as_mut() {
+                    ctx.block
+                        .get_or_insert_with(|| self.tree.allocate_var_block(path_start));
+                }
                 handle_relative_type_error!();
                 let start = self.updated_location();
 
@@ -1100,7 +1166,13 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                 }
                 self.tree.extend_docs(current, docs);
 
-                require!(self.tree_entries(current, proc_builder, var_type.clone(), Token!['}']));
+                require!(self.tree_entries(
+                    current,
+                    proc_builder,
+                    var_type.clone(),
+                    var_decl.clone(),
+                    Token!['}']
+                ));
 
                 let node = self.tree.get_path(current).to_owned();
                 self.annotate(start, || {
@@ -1152,6 +1224,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                         location,
                         docs,
                         var_type.build(),
+                        var_decl.map(VarDeclContext::finish).unwrap_or_default(),
                         Some(expression),
                     );
                 } else {
@@ -1218,6 +1291,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
                             entry_start,
                             docs,
                             var_type.build(),
+                            var_decl.map(VarDeclContext::finish).unwrap_or_default(),
                             var_suffix.into_initializer(),
                         );
                     }
