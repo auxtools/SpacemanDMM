@@ -784,6 +784,7 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
         world/var/const/byond_build = int!(DM_BUILD);
         world/var/const/byond_version = int!(DM_VERSION);
         world/var/const/cache_lifespan = int!(30);
+        world/var/channel;
         world/var/const/list/atom/contents;
         world/var/const/cpu;
         world/var/executor;
@@ -884,6 +885,7 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
         client/var/pixel_y = int!(0);
         client/var/pixel_w = int!(0);
         client/var/pixel_z = int!(0);
+        client/var/pixel_step_size = int!(0);
         client/var/preload_rsc = int!(1);
         client/var/list/screen;
         client/var/script;
@@ -1035,6 +1037,7 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
         image/var/appearance_flags = int!(0);
         image/var/blend_mode = int!(0);
         image/var/color;
+        image/var/list/atom/contents;
         image/var/desc = string!("");
         image/var/icon/icon;
         image/var/icon_state;
@@ -1082,10 +1085,11 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
         image/var/opacity = int!(0);
         image/var/screen_loc;
         image/var/suffix = string!("");
-        image/var/verbs;
-        image/var/vis_flags = int!(0);
+        image/var/list/verbs;
 
         image/New(icon, loc, icon_state, layer, dir);
+        image/proc/Bump(/*atom*/Obstacle);
+        image/proc/Move(NewLoc, Dir/*=0*/, step_x/*=0*/, step_y/*=0*/);
 
         // The BYOND reference states:
         //
@@ -1134,15 +1138,10 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
         dm_filter/var/render_source;
         dm_filter/var/flags;
         dm_filter/var/size;
-        dm_filter/var/threshold;
         dm_filter/var/offset;
         dm_filter/var/alpha;
         dm_filter/var/color;
         dm_filter/var/space;
-        dm_filter/var/transform;
-        dm_filter/var/blend_mode;
-        dm_filter/var/density;
-        dm_filter/var/factor;
         dm_filter/var/repeat;
         dm_filter/var/radius;
         dm_filter/var/falloff;
@@ -1264,6 +1263,7 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
         alist/proc/Insert(Index, Item1, Item2/*,...*/);
         alist/proc/Join(Glue, Start=1, End=0);
         alist/proc/Remove(Item1, Item2/*,...*/);
+        alist/proc/RemoveAll(Item1/*, ...*/);
         alist/proc/Splice(Start=1, End=0, Item1, Item2/*,...*/);
         alist/proc/Swap(Index1, Index2);
         alist/var/len;
@@ -1298,6 +1298,7 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
         callee/var/const/category;
         callee/var/const/desc;
         callee/var/const/file;
+        callee/var/const/invisibility;
         callee/var/const/name;
         callee/var/const/line;
         callee/var/proc;
@@ -1315,6 +1316,9 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
         pixloc/var/x;
         pixloc/var/y;
         pixloc/var/z;
+        pixloc/proc/Copy();
+        pixloc/proc/Interpolate(B, t);
+        pixloc/proc/Normalize();
 
         proc/vector(x, y, z);
 
@@ -1327,6 +1331,7 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
         vector/var/z;
 
         vector/proc/operator[]();
+        vector/proc/Copy();
         vector/proc/Cross(B);
         vector/proc/Dot(B);
         vector/proc/Interpolate(B, t);
