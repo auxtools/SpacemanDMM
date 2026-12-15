@@ -144,6 +144,7 @@ impl DefineHistory {
             last_printable_input_loc: location,
             output: Default::default(),
             input_spaced: false,
+            disable_power_optimization: false,
             danger_idents: Default::default(),
             docs_in: Default::default(),
             in_interp_string: 0,
@@ -172,6 +173,7 @@ impl DefineHistory {
             last_printable_input_loc: self.last_input_loc,
             output: Default::default(),
             input_spaced: false,
+            disable_power_optimization: false,
             danger_idents: Default::default(),
             docs_in: Default::default(),
             in_interp_string: 0,
@@ -486,6 +488,7 @@ pub struct Preprocessor<'ctx> {
     /// expansion or whitespace written in a macro, for
     /// [`LocatedToken::spaced`].
     input_spaced: bool,
+    disable_power_optimization: bool,
     ifdef_stack: Vec<Ifdef>,
     ifdef_history: IntervalTree<Location, bool>,
     annotations: Option<AnnotationTree>,
@@ -546,6 +549,7 @@ impl<'ctx> Preprocessor<'ctx> {
             last_printable_input_loc: Location::UNKNOWN,
             output: Default::default(),
             input_spaced: false,
+            disable_power_optimization: false,
             danger_idents: Default::default(),
             docs_in: Default::default(),
             in_interp_string: 0,
@@ -585,6 +589,7 @@ impl<'ctx> Preprocessor<'ctx> {
             last_printable_input_loc: Location::UNKNOWN,
             output: Default::default(),
             input_spaced: false,
+            disable_power_optimization: false,
             danger_idents: Default::default(),
             docs_in: Default::default(),
             in_interp_string: 0,
@@ -848,6 +853,7 @@ impl<'ctx> Preprocessor<'ctx> {
         let spaced = !token.is_whitespace() && std::mem::take(&mut self.input_spaced);
         self.output.push_back(LocatedToken {
             spaced,
+            unoptimized_power: self.disable_power_optimization && token == Token![**],
             ..LocatedToken::new(self.last_input_loc, token)
         });
     }
@@ -1262,12 +1268,15 @@ impl<'ctx> Preprocessor<'ctx> {
                             self.multiple_locations
                                 .insert(pragma_use_loc.file, pragma_use_loc);
                         }
-                        // Consume the whole pragma line, because trailing words are not source
-                        // code.
-                        while let Some(lt) = self.inner_next() {
-                            if lt.token == Token!['\n'] {
-                                break;
-                            }
+                        let args: Vec<_> = std::iter::from_fn(|| self.inner_next())
+                            .map(|lt| lt.token)
+                            .take_while(|token| *token != Token!['\n'])
+                            .collect();
+                        if text.as_str() == "optimize"
+                            && let [Token![**], Token::Ident(mode, _)] = args.as_slice()
+                            && mode.as_str() == "off"
+                        {
+                            self.disable_power_optimization = true;
                         }
                     },
                     // none of this other stuff should even exist

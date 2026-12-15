@@ -815,7 +815,9 @@ impl<'a> ConstantFolder<'a> {
                 Ok(Constant::from(lhs - ((lhs / rhs).floor() * rhs)))
             },
 
-            (BinaryOp::Pow, Float(lhs), Float(rhs)) => Ok(Constant::from(lhs.powf(rhs))),
+            (BinaryOp::Pow | BinaryOp::PowUnoptimized, Float(lhs), Float(rhs)) => {
+                Ok(Constant::from(lhs.powf(rhs)))
+            },
 
             (BinaryOp::BitOr, Float(lhs), Float(rhs)) => {
                 Ok(Constant::from_bit_op((lhs as u32) | (rhs as u32)))

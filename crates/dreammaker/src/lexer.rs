@@ -547,6 +547,8 @@ pub struct LocatedToken {
     /// comes directly before this token. DreamMaker does not read `a .b`,
     /// `a. b`, or `M.b` (where `M` is a macro) as a field access.
     pub spaced: bool,
+    /// A power operator emitted after `#pragma optimize ** off`.
+    pub unoptimized_power: bool,
 }
 
 impl LocatedToken {
@@ -558,6 +560,7 @@ impl LocatedToken {
             token,
             next_source: None,
             spaced: false,
+            unoptimized_power: false,
         }
     }
 }
@@ -1456,6 +1459,7 @@ impl<'ctx> Lexer<'ctx> {
             token,
             next_source: None,
             spaced,
+            unoptimized_power: false,
             end: {
                 let mut loc = self.location();
                 if is_newline {

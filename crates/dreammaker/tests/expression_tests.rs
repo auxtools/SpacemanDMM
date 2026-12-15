@@ -186,3 +186,45 @@ fn loaded_call_ext() {
         }
     )
 }
+
+#[test]
+fn power_optimization_follows_the_directive_in_source_order() {
+    let ctx = dm::Context::default();
+    let pp = dm::Preprocessor::from_buffer(
+        &ctx,
+        "test.dm".into(),
+        r#"
+#define SQUARE(x) x ** 2
+#if 0
+#pragma optimize ** off
+#endif
+/proc/test(x)
+    SQUARE(x)
+#pragma optimize ** off
+    SQUARE(x)
+#pragma optimize ** on
+    x ** 2
+"#,
+    );
+    let mut parser = dm::Parser::new(&ctx, pp);
+    parser.enable_procs();
+    let tree = parser.parse_object_tree();
+    ctx.assert_success();
+    let proc = tree.root().get_proc("test").unwrap();
+    let code = proc.get().code.as_ref().unwrap();
+    let ops: Vec<_> = code
+        .iter()
+        .map(|stmt| match &stmt.elem {
+            Statement::Expr(Expression::BinaryOp { op, .. }) => *op,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            BinaryOp::Pow,
+            BinaryOp::PowUnoptimized,
+            BinaryOp::PowUnoptimized
+        ]
+    );
+}

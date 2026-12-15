@@ -3047,6 +3047,15 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         self.expression_ex(None, false)
     }
 
+    fn peek_operator(&mut self) -> Option<OpInfo> {
+        let peek = self.peek();
+        let mut info = *BINARY_OPS.iter().find(|op| op.matches(peek))?;
+        if self.peek_n(0).unoptimized_power {
+            info.oper = Op::BinaryOp(BinaryOp::PowUnoptimized);
+        }
+        Some(info)
+    }
+
     fn expression_ex(
         &mut self,
         strength: Option<Strength>,
@@ -3056,8 +3065,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         loop {
             // try to read the next operator
             self.expected("operator");
-            let peek = self.peek();
-            let Some(&info) = BINARY_OPS.iter().find(|op| op.matches(peek)) else {
+            let Some(info) = self.peek_operator() else {
                 break;
             };
 
@@ -3096,8 +3104,7 @@ impl<'ctx, 'an, 'inp> Parser<'ctx, 'an, 'inp> {
         loop {
             // try to read the next operator...
             self.expected("operator");
-            let peek = self.peek();
-            let Some(&info) = BINARY_OPS.iter().find(|op| op.matches(peek)) else {
+            let Some(info) = self.peek_operator() else {
                 break;
             };
 
