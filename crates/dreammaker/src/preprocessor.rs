@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::{fmt, io};
 
-use foldhash::HashMap;
+use foldhash::{HashMap, HashSet};
 
 use interval_tree::{IntervalTree, range};
 
@@ -104,15 +104,28 @@ impl Define {
 
 type InnerDefineHistory = IntervalTree<Location, (Ident, Define)>;
 
+#[derive(Debug, Default)]
+struct PowerOptimization {
+    disabled: bool,
+    disabled_at_entry: HashSet<FileId>,
+    directives: HashSet<FileId>,
+}
+
 /// An interval tree representing historic macro definitions.
 #[derive(Debug)]
 pub struct DefineHistory {
     env_file: PathBuf,
     last_input_loc: Location,
     tree: InnerDefineHistory,
+    power: PowerOptimization,
 }
 
 impl DefineHistory {
+    /// Whether the file disables power optimization for subsequent code.
+    pub fn disables_power_optimization(&self, file: FileId) -> bool {
+        self.power.directives.contains(&file)
+    }
+
     /// Branch a child preprocessor from this preprocessor's historic state at
     /// the start of the given file.
     pub fn branch_at_file<'ctx2>(
@@ -144,7 +157,10 @@ impl DefineHistory {
             last_printable_input_loc: location,
             output: Default::default(),
             input_spaced: false,
-            disable_power_optimization: false,
+            power: PowerOptimization {
+                disabled: self.power.disabled_at_entry.contains(&file),
+                ..Default::default()
+            },
             danger_idents: Default::default(),
             docs_in: Default::default(),
             in_interp_string: 0,
@@ -173,7 +189,10 @@ impl DefineHistory {
             last_printable_input_loc: self.last_input_loc,
             output: Default::default(),
             input_spaced: false,
-            disable_power_optimization: false,
+            power: PowerOptimization {
+                disabled: self.power.disabled,
+                ..Default::default()
+            },
             danger_idents: Default::default(),
             docs_in: Default::default(),
             in_interp_string: 0,
@@ -488,7 +507,7 @@ pub struct Preprocessor<'ctx> {
     /// expansion or whitespace written in a macro, for
     /// [`LocatedToken::spaced`].
     input_spaced: bool,
-    disable_power_optimization: bool,
+    power: PowerOptimization,
     ifdef_stack: Vec<Ifdef>,
     ifdef_history: IntervalTree<Location, bool>,
     annotations: Option<AnnotationTree>,
@@ -549,7 +568,7 @@ impl<'ctx> Preprocessor<'ctx> {
             last_printable_input_loc: Location::UNKNOWN,
             output: Default::default(),
             input_spaced: false,
-            disable_power_optimization: false,
+            power: PowerOptimization::default(),
             danger_idents: Default::default(),
             docs_in: Default::default(),
             in_interp_string: 0,
@@ -589,7 +608,7 @@ impl<'ctx> Preprocessor<'ctx> {
             last_printable_input_loc: Location::UNKNOWN,
             output: Default::default(),
             input_spaced: false,
-            disable_power_optimization: false,
+            power: PowerOptimization::default(),
             danger_idents: Default::default(),
             docs_in: Default::default(),
             in_interp_string: 0,
@@ -620,6 +639,7 @@ impl<'ctx> Preprocessor<'ctx> {
             env_file: self.env_file,
             last_input_loc: self.last_input_loc,
             tree: self.history,
+            power: self.power,
         }
     }
 
@@ -662,6 +682,9 @@ impl<'ctx> Preprocessor<'ctx> {
         read: R,
     ) -> Result<FileId, DMError> {
         let idx = self.context.register_file(&path);
+        if self.power.disabled {
+            self.power.disabled_at_entry.insert(idx);
+        }
         self.context.forget_file_locations(idx);
         self.include_stack.stack.push(Include::File {
             lexer: Lexer::from_read(self.context, idx, read)?,
@@ -839,6 +862,9 @@ impl<'ctx> Preprocessor<'ctx> {
                 })
             }
         } else {
+            if self.power.disabled {
+                self.power.disabled_at_entry.insert(file_id);
+            }
             self.include_locations.insert(file_id, self.last_input_loc);
             self.context.forget_file_locations(file_id);
             Ok(Include::File {
@@ -853,7 +879,7 @@ impl<'ctx> Preprocessor<'ctx> {
         let spaced = !token.is_whitespace() && std::mem::take(&mut self.input_spaced);
         self.output.push_back(LocatedToken {
             spaced,
-            unoptimized_power: self.disable_power_optimization && token == Token![**],
+            unoptimized_power: self.power.disabled && token == Token![**],
             ..LocatedToken::new(self.last_input_loc, token)
         });
     }
@@ -1276,7 +1302,8 @@ impl<'ctx> Preprocessor<'ctx> {
                             && let [Token![**], Token::Ident(mode, _)] = args.as_slice()
                             && mode.as_str() == "off"
                         {
-                            self.disable_power_optimization = true;
+                            self.power.disabled = true;
+                            self.power.directives.insert(pragma_use_loc.file);
                         }
                     },
                     // none of this other stuff should even exist
@@ -1335,7 +1362,7 @@ impl<'ctx> Preprocessor<'ctx> {
                         .unwrap();
                     let dm_path: String = cfg_select! {
                         windows => path.replace("\\", "/"),
-                        _ => path.to_string()
+                        _ => path.to_string(),
                     };
                     let mut doc_collection = DocCollection::default();
                     doc_collection.push(DocComment {

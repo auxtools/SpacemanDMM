@@ -254,3 +254,16 @@ fn file_macro_is_relative_to_the_environment() {
         .collect();
     assert_eq!(files, ["code/a.dm", "world.dme"]);
 }
+
+#[test]
+fn a_reparsed_file_inherits_power_optimization_from_earlier_files() {
+    let ctx = dm::Context::default();
+    let mut pp = Preprocessor::from_buffer(&ctx, "before.dm".into(), "#pragma optimize ** off\n");
+    pp.by_ref().for_each(drop);
+    let id = pp.push_file("after.dm".into(), &b"x ** 2\n"[..]).unwrap();
+    pp.by_ref().for_each(drop);
+    let history = pp.finalize();
+    let mut pp = history.branch_at_file(id, &ctx);
+    pp.push_file("after.dm".into(), &b"x ** 2\n"[..]).unwrap();
+    assert!(pp.find(|t| t.token == Token![**]).unwrap().unoptimized_power);
+}
