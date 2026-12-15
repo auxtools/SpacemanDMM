@@ -63,6 +63,7 @@ pub struct Context {
     expansions_at_closing_line: Cell<bool>,
     /// See [`Context::set_pre_516_builtins`].
     pre_516_builtins: Cell<bool>,
+    without_icon_size: Cell<bool>,
     /// See [`Context::set_legacy_movable_image_builtins`].
     legacy_movable_image_builtins: Cell<bool>,
     /// See [`Context::set_image_derived_mutable_appearance`].
@@ -224,6 +225,15 @@ impl Context {
     /// 516.1648.
     pub fn pre_516_builtins(&self) -> bool {
         self.pre_516_builtins.get()
+    }
+
+    /// Omit the `icon.Size()` proc from older versions of stddef.dm.
+    pub fn set_without_icon_size(&self, enabled: bool) {
+        self.without_icon_size.set(enabled);
+    }
+
+    pub(crate) fn without_icon_size(&self) -> bool {
+        self.without_icon_size.get()
     }
 
     /// Sets whether `/image` also declares the legacy movable variables and

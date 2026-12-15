@@ -1294,6 +1294,12 @@ pub fn register_builtins(tree: &mut ObjectTreeBuilder, context: &Context) {
         return;
     }
 
+    if !context.without_icon_size() {
+        dreammaker_macros::builtins_table! {
+            icon/proc/Size();
+        };
+    }
+
     dreammaker_macros::builtins_table! {
         alist;
         alist/var/const/type;

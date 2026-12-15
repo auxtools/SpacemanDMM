@@ -227,3 +227,16 @@ fn constant_builtin_vars_can_still_be_set_on_their_types() {
         },
     );
 }
+
+#[test]
+fn icon_size_depends_on_stddef() {
+    for older in [false, true] {
+        let ctx = Context::default();
+        ctx.set_without_icon_size(older);
+        let pp = Preprocessor::from_buffer(&ctx, "test.dm".into(), "");
+        let tree = Parser::new(&ctx, pp).parse_object_tree();
+        let icon = tree.expect("/icon");
+        assert_eq!(icon.get_proc("Size").is_some(), !older);
+        assert!(icon.get_proc("Width").is_some());
+    }
+}
