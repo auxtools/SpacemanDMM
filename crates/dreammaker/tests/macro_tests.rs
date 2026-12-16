@@ -265,5 +265,33 @@ fn a_reparsed_file_inherits_power_optimization_from_earlier_files() {
     let history = pp.finalize();
     let mut pp = history.branch_at_file(id, &ctx);
     pp.push_file("after.dm".into(), &b"x ** 2\n"[..]).unwrap();
-    assert!(pp.find(|t| t.token == Token![**]).unwrap().unoptimized_power);
+    assert!(
+        pp.find(|t| t.token == Token![**])
+            .unwrap()
+            .unoptimized_power
+    );
+}
+
+#[test]
+fn power_pragma_expands_macros_and_ignores_comments_and_trailing_words() {
+    for directive in [
+        "optimize ** off /// comment",
+        "optimize ** /** comment */ off",
+        "optimize ** off extra",
+        "OPT POW MODE(OFF)",
+        "FULL",
+    ] {
+        let ctx = dm::Context::default();
+        let source = format!(
+            "#define OPT optimize\n#define POW **\n#define MODE(x) x\n#define OFF off\n#define FULL OPT POW OFF\n#pragma {directive}\nx ** 2\n"
+        );
+        let mut pp = Preprocessor::from_buffer(&ctx, "test.dm".into(), &source);
+        assert!(
+            pp.find(|t| t.token == Token![**])
+                .unwrap()
+                .unoptimized_power,
+            "{directive}"
+        );
+        ctx.assert_success();
+    }
 }

@@ -912,6 +912,43 @@ impl<'ctx> Preprocessor<'ctx> {
         self.include_stack.next()
     }
 
+    fn pragma(&mut self) {
+        let at = self.last_input_loc;
+        self.flush_docs();
+        let start = self.output.len();
+        while let Some(tok) = self.inner_next() {
+            match tok.token {
+                Token!['\n'] => break,
+                Token::DocComment(_) => continue,
+                _ if self.output.len() >= start + 3 || tok.token.is_whitespace() => continue,
+                Token::Ident(..) => {
+                    self.last_input_loc = tok.start;
+                    if let Err(error) = self.real_next(tok.token, true) {
+                        self.context.register_error(error);
+                    }
+                    if self.output.back().is_some_and(|t| t.token == Token!['\n']) {
+                        break;
+                    }
+                },
+                token => self.push_output(token),
+            }
+        }
+        self.last_input_loc = at;
+        let mut args = self.output.drain(start..).map(|lt| lt.token);
+        let Some(Token::Ident(name, _)) = args.next() else {
+            return;
+        };
+        if name.as_str() == "multiple" {
+            self.multiple_locations.insert(at.file, at);
+        } else if name.as_str() == "optimize"
+            && let (Some(Token![**]), Some(Token::Ident(mode, _))) = (args.next(), args.next())
+            && mode.as_str() == "off"
+        {
+            self.power.disabled = true;
+            self.power.directives.insert(at.file);
+        }
+    }
+
     #[allow(unreachable_code)]
     fn real_next(&mut self, read: Token, inside_condition: bool) -> Result<(), DMError> {
         macro_rules! next {
@@ -1288,24 +1325,7 @@ impl<'ctx> Preprocessor<'ctx> {
                         ));
                     },
                     "pragma" if disabled => {},
-                    "pragma" => {
-                        expect_token!(Token::Ident(text, _), pragma_use_loc);
-                        if text.as_str() == "multiple" {
-                            self.multiple_locations
-                                .insert(pragma_use_loc.file, pragma_use_loc);
-                        }
-                        let args: Vec<_> = std::iter::from_fn(|| self.inner_next())
-                            .map(|lt| lt.token)
-                            .take_while(|token| *token != Token!['\n'])
-                            .collect();
-                        if text.as_str() == "optimize"
-                            && let [Token![**], Token::Ident(mode, _)] = args.as_slice()
-                            && mode.as_str() == "off"
-                        {
-                            self.power.disabled = true;
-                            self.power.directives.insert(pragma_use_loc.file);
-                        }
-                    },
+                    "pragma" => self.pragma(),
                     // none of this other stuff should even exist
                     other => {
                         let mut meant = "";
