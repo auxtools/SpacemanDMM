@@ -76,6 +76,8 @@ pub struct Context {
     pre_1682_empty_parens: Cell<bool>,
     /// See [`Context::set_pre_1646_ternary_waits`].
     pre_1646_ternary_waits: Cell<bool>,
+    /// See [`Context::set_sticky_power_optimization_off`].
+    sticky_power_optimization_off: Cell<bool>,
     /// See [`Context::first_macro_start`].
     macro_starts: RefCell<std::collections::BTreeSet<Location>>,
     /// See [`Context::is_expansion`].
@@ -324,6 +326,23 @@ impl Context {
     /// before BYOND 515.1646.
     pub fn pre_1646_ternary_waits(&self) -> bool {
         self.pre_1646_ternary_waits.get()
+    }
+
+    /// Sets whether `#pragma optimize ** off` stays active after later
+    /// `#pragma optimize ** on` directives, as in BYOND 516.1690.
+    ///
+    /// BYOND 516.1690 introduced `#pragma optimize ** off` without allowing
+    /// `#pragma optimize ** on` to re-enable optimization. BYOND 516.1691
+    /// made `#pragma optimize ** on` re-enable it. Disabled by default,
+    /// which follows the 516.1691 behavior.
+    pub fn set_sticky_power_optimization_off(&self, enabled: bool) {
+        self.sticky_power_optimization_off.set(enabled);
+    }
+
+    /// Returns whether `#pragma optimize ** off` stays active after
+    /// `#pragma optimize ** on`, as in BYOND 516.1690.
+    pub fn sticky_power_optimization_off(&self) -> bool {
+        self.sticky_power_optimization_off.get()
     }
 
     /// Returns how many proc bodies the parser has read with this context.

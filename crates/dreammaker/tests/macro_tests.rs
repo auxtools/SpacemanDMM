@@ -279,11 +279,11 @@ fn power_pragma_expands_macros_and_ignores_comments_and_trailing_words() {
         "optimize ** /** comment */ off",
         "optimize ** off extra",
         "OPT POW MODE(OFF)",
-        "FULL",
+        "FULL_OFF",
     ] {
         let ctx = dm::Context::default();
         let source = format!(
-            "#define OPT optimize\n#define POW **\n#define MODE(x) x\n#define OFF off\n#define FULL OPT POW OFF\n#pragma {directive}\nx ** 2\n"
+            "#define OPT optimize\n#define POW **\n#define MODE(x) x\n#define OFF off\n#define FULL_OFF OPT POW OFF\n#pragma {directive}\nx ** 2\n"
         );
         let mut pp = Preprocessor::from_buffer(&ctx, "test.dm".into(), &source);
         assert!(
@@ -293,5 +293,215 @@ fn power_pragma_expands_macros_and_ignores_comments_and_trailing_words() {
             "{directive}"
         );
         ctx.assert_success();
+    }
+
+    for directive in [
+        "optimize ** on /// comment",
+        "optimize ** /** comment */ on",
+        "optimize ** on extra",
+        "OPT POW MODE(ON)",
+        "FULL_ON",
+    ] {
+        for sticky_off in [false, true] {
+            let ctx = dm::Context::default();
+            ctx.set_sticky_power_optimization_off(sticky_off);
+            let source = format!(
+                "#define OPT optimize\n#define POW **\n#define MODE(x) x\n#define ON on\n#define FULL_ON OPT POW ON\n#pragma optimize ** off\n#pragma {directive}\nx ** 2\n"
+            );
+            let mut pp = Preprocessor::from_buffer(&ctx, "test.dm".into(), &source);
+            assert_eq!(
+                pp.find(|t| t.token == Token![**])
+                    .unwrap()
+                    .unoptimized_power,
+                sticky_off,
+                "{directive} (sticky_off={sticky_off})"
+            );
+            ctx.assert_success();
+        }
+    }
+}
+
+#[test]
+fn power_optimization_history_tracks_file_entry_exit_and_reparse_changes() {
+    let reparse_disables = |history: &dm::preprocessor::DefineHistory,
+                            ctx: &dm::Context,
+                            path: &str,
+                            id: dm::FileId,
+                            body: &'static str,
+                            sticky_off: bool| {
+        let reparse_ctx = dm::Context::default();
+        reparse_ctx.set_sticky_power_optimization_off(sticky_off);
+        ctx.files().for_each(|file| {
+            reparse_ctx.register_file(file);
+        });
+        let mut pp = history.branch_at_file(id, &reparse_ctx);
+        pp.push_file(path.into(), body.as_bytes()).unwrap();
+        pp.by_ref().for_each(drop);
+        let defines = pp.finalize();
+        reparse_ctx.assert_success();
+        defines.disables_power_optimization(id)
+    };
+
+    let branch_is_unoptimized = |mut pp: Preprocessor<'_>| {
+        pp.push_file("probe.dm".into(), &b"x ** 2\n"[..]).unwrap();
+        pp.find(|t| t.token == Token![**])
+            .unwrap()
+            .unoptimized_power
+    };
+
+    for sticky_off in [false, true] {
+        let ctx = dm::Context::default();
+        ctx.set_sticky_power_optimization_off(sticky_off);
+        let mut pp = Preprocessor::from_buffer(&ctx, "clean.dm".into(), "x ** 2\n");
+        let clean_id = ctx
+            .files()
+            .get_id(std::path::Path::new("clean.dm"))
+            .unwrap();
+        pp.by_ref().for_each(drop);
+        let off_id = pp
+            .push_file("off.dm".into(), &b"#pragma optimize ** off\n"[..])
+            .unwrap();
+        pp.by_ref().for_each(drop);
+        let on_id = pp
+            .push_file("on.dm".into(), &b"#pragma optimize ** on\n"[..])
+            .unwrap();
+        pp.by_ref().for_each(drop);
+        let after_id = pp.push_file("after.dm".into(), &b"x ** 2\n"[..]).unwrap();
+        pp.by_ref().for_each(drop);
+        let history = pp.finalize();
+        ctx.assert_success();
+
+        assert!(!history.disables_power_optimization(clean_id));
+        assert!(history.disables_power_optimization(off_id));
+        assert_eq!(history.disables_power_optimization(on_id), sticky_off);
+        assert_eq!(history.disables_power_optimization(after_id), sticky_off);
+
+        let probe_ctx = dm::Context::default();
+        assert!(!branch_is_unoptimized(
+            history.branch_at_file(clean_id, &probe_ctx)
+        ));
+        assert!(!branch_is_unoptimized(
+            history.branch_at_file(off_id, &probe_ctx)
+        ));
+        assert!(branch_is_unoptimized(
+            history.branch_at_file(on_id, &probe_ctx)
+        ));
+        assert_eq!(
+            branch_is_unoptimized(history.branch_at_file(after_id, &probe_ctx)),
+            sticky_off
+        );
+        assert_eq!(
+            branch_is_unoptimized(history.branch_at_end(&probe_ctx)),
+            sticky_off
+        );
+
+        // Removing `#pragma optimize ** on` from an on-only file that inherited off.
+        let removed_on = reparse_disables(&history, &ctx, "on.dm", on_id, "", sticky_off);
+        assert!(removed_on);
+        assert_eq!(
+            history.disables_power_optimization(on_id) != removed_on,
+            !sticky_off
+        );
+
+        // Changing `off` to `off` + `on`.
+        let off_then_on = reparse_disables(
+            &history,
+            &ctx,
+            "off.dm",
+            off_id,
+            "#pragma optimize ** off\n#pragma optimize ** on\n",
+            sticky_off,
+        );
+        assert_eq!(off_then_on, sticky_off);
+        assert_eq!(
+            history.disables_power_optimization(off_id) != off_then_on,
+            !sticky_off
+        );
+
+        // Adding a balanced `off` + `on` to a clean file leaves downstream unchanged only in 516.1691.
+        let balanced = reparse_disables(
+            &history,
+            &ctx,
+            "clean.dm",
+            clean_id,
+            "#pragma optimize ** off\nx ** 2\n#pragma optimize ** on\n",
+            sticky_off,
+        );
+        assert_eq!(balanced, sticky_off);
+        assert_eq!(
+            history.disables_power_optimization(clean_id) != balanced,
+            sticky_off
+        );
+    }
+}
+
+#[test]
+fn power_optimization_follows_nested_include_order() {
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = {
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let mut attempt = 0u64;
+        loop {
+            let path = base.join(format!("spacemandmm-power-include-{pid}-{nanos}-{attempt}"));
+            match std::fs::create_dir(&path) {
+                Ok(()) => break TempDir(path),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+                Err(err) => panic!("failed to create {}: {err}", path.display()),
+            }
+        }
+    };
+    let dme = dir.0.join("world.dme");
+    std::fs::write(
+        &dme,
+        "#include \"off.dm\"\n#include \"mid.dm\"\n#include \"after.dm\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.0.join("off.dm"), "#pragma optimize ** off\n").unwrap();
+    std::fs::write(dir.0.join("mid.dm"), "#include \"sub_on.dm\"\nx ** 2\n").unwrap();
+    std::fs::write(dir.0.join("sub_on.dm"), "#pragma optimize ** on\n").unwrap();
+    std::fs::write(dir.0.join("after.dm"), "x ** 2\n").unwrap();
+
+    for sticky_off in [false, true] {
+        let ctx = dm::Context::default();
+        ctx.set_sticky_power_optimization_off(sticky_off);
+        let mut pp = Preprocessor::new(&ctx, dme.clone()).unwrap();
+        let powers: Vec<bool> = pp
+            .by_ref()
+            .filter(|t| t.token == Token![**])
+            .map(|t| t.unoptimized_power)
+            .collect();
+        let history = pp.finalize();
+        ctx.assert_success();
+
+        assert_eq!(powers, [sticky_off, sticky_off]);
+
+        let off_id = ctx.files().get_id(std::path::Path::new("off.dm")).unwrap();
+        let mid_id = ctx.files().get_id(std::path::Path::new("mid.dm")).unwrap();
+        let sub_on_id = ctx
+            .files()
+            .get_id(std::path::Path::new("sub_on.dm"))
+            .unwrap();
+        let after_id = ctx
+            .files()
+            .get_id(std::path::Path::new("after.dm"))
+            .unwrap();
+        let dme_id = ctx.files().get_id(&dme).unwrap();
+
+        assert!(history.disables_power_optimization(off_id));
+        assert_eq!(history.disables_power_optimization(sub_on_id), sticky_off);
+        assert_eq!(history.disables_power_optimization(mid_id), sticky_off);
+        assert_eq!(history.disables_power_optimization(after_id), sticky_off);
+        assert_eq!(history.disables_power_optimization(dme_id), sticky_off);
     }
 }

@@ -108,7 +108,25 @@ type InnerDefineHistory = IntervalTree<Location, (Ident, Define)>;
 struct PowerOptimization {
     disabled: bool,
     disabled_at_entry: HashSet<FileId>,
-    directives: HashSet<FileId>,
+    disabled_at_exit: HashSet<FileId>,
+}
+
+impl PowerOptimization {
+    fn record_entry(&mut self, file: FileId) {
+        if self.disabled {
+            self.disabled_at_entry.insert(file);
+        } else {
+            self.disabled_at_entry.remove(&file);
+        }
+    }
+
+    fn record_exit(&mut self, file: FileId) {
+        if self.disabled {
+            self.disabled_at_exit.insert(file);
+        } else {
+            self.disabled_at_exit.remove(&file);
+        }
+    }
 }
 
 /// An interval tree representing historic macro definitions.
@@ -121,9 +139,10 @@ pub struct DefineHistory {
 }
 
 impl DefineHistory {
-    /// Whether the file disables power optimization for subsequent code.
+    /// Whether power optimization is disabled at the end of `file`, affecting
+    /// subsequent code.
     pub fn disables_power_optimization(&self, file: FileId) -> bool {
-        self.power.directives.contains(&file)
+        self.power.disabled_at_exit.contains(&file)
     }
 
     /// Branch a child preprocessor from this preprocessor's historic state at
@@ -317,7 +336,7 @@ impl DefineMap {
 enum Include<'ctx> {
     File {
         path: PathBuf,
-        //file: FileId,
+        file: FileId,
         lexer: Lexer<'ctx>,
     },
     Expansion {
@@ -332,7 +351,7 @@ impl<'ctx> Include<'ctx> {
         let idx = context.register_file(&path);
         context.forget_file_locations(idx);
         Ok(Include::File {
-            //file: idx,
+            file: idx,
             lexer: Lexer::from_file(context, idx, &path)?,
             path,
         })
@@ -346,7 +365,7 @@ impl<'ctx> Include<'ctx> {
         let idx = context.register_file(&path);
         context.forget_file_locations(idx);
         Include::File {
-            //file: idx,
+            file: idx,
             lexer: Lexer::new(context, idx, buffer),
             path,
         }
@@ -395,8 +414,11 @@ impl<'ctx> IncludeStack<'ctx> {
     /// Sets [`LocatedToken::spaced`] for whitespace before a token in a
     /// macro, and for the end of a macro expansion, besides the whitespace
     /// the lexer saw before a file token.
-    fn next_spelled(&mut self) -> Option<(LocatedToken, Option<Spelling>)> {
-        let (mut token, spelling) = self.next_unspaced()?;
+    fn next_spelled(
+        &mut self,
+        power: &mut PowerOptimization,
+    ) -> Option<(LocatedToken, Option<Spelling>)> {
+        let (mut token, spelling) = self.next_unspaced(power)?;
         let written = match &spelling {
             Some(spelling) => spelling.spaced,
             None => token.spaced,
@@ -405,7 +427,10 @@ impl<'ctx> IncludeStack<'ctx> {
         Some((token, spelling))
     }
 
-    fn next_unspaced(&mut self) -> Option<(LocatedToken, Option<Spelling>)> {
+    fn next_unspaced(
+        &mut self,
+        power: &mut PowerOptimization,
+    ) -> Option<(LocatedToken, Option<Spelling>)> {
         loop {
             match self.stack.last_mut() {
                 Some(&mut Include::File { ref mut lexer, .. }) => {
@@ -426,18 +451,12 @@ impl<'ctx> IncludeStack<'ctx> {
                 },
                 None => return None,
             }
-            if let Some(Include::Expansion { .. }) = self.stack.pop() {
-                self.expansion_ended = true;
+            match self.stack.pop() {
+                Some(Include::File { file, .. }) => power.record_exit(file),
+                Some(Include::Expansion { .. }) => self.expansion_ended = true,
+                None => {},
             }
         }
-    }
-}
-
-impl<'ctx> Iterator for IncludeStack<'ctx> {
-    type Item = LocatedToken;
-
-    fn next(&mut self) -> Option<LocatedToken> {
-        self.next_spelled().map(|(token, _)| token)
     }
 }
 
@@ -635,6 +654,11 @@ impl<'ctx> Preprocessor<'ctx> {
                     .insert(range(define.location, end), (name.clone(), define));
             }
         }
+        for include in &self.include_stack.stack {
+            if let Include::File { file, .. } = *include {
+                self.power.record_exit(file);
+            }
+        }
         DefineHistory {
             env_file: self.env_file,
             last_input_loc: self.last_input_loc,
@@ -682,13 +706,11 @@ impl<'ctx> Preprocessor<'ctx> {
         read: R,
     ) -> Result<FileId, DMError> {
         let idx = self.context.register_file(&path);
-        if self.power.disabled {
-            self.power.disabled_at_entry.insert(idx);
-        }
+        self.power.record_entry(idx);
         self.context.forget_file_locations(idx);
         self.include_stack.stack.push(Include::File {
             lexer: Lexer::from_read(self.context, idx, read)?,
-            //file: idx,
+            file: idx,
             path,
         });
         Ok(idx)
@@ -857,19 +879,17 @@ impl<'ctx> Preprocessor<'ctx> {
             } else {
                 Ok(Include::File {
                     path,
-                    //file: file_id,
+                    file: file_id,
                     lexer: Lexer::from_read(self.context, file_id, read)?,
                 })
             }
         } else {
-            if self.power.disabled {
-                self.power.disabled_at_entry.insert(file_id);
-            }
+            self.power.record_entry(file_id);
             self.include_locations.insert(file_id, self.last_input_loc);
             self.context.forget_file_locations(file_id);
             Ok(Include::File {
                 path,
-                //file: file_id,
+                file: file_id,
                 lexer: Lexer::from_read(self.context, file_id, read)?,
             })
         }
@@ -909,7 +929,9 @@ impl<'ctx> Preprocessor<'ctx> {
     }
 
     fn inner_next(&mut self) -> Option<LocatedToken> {
-        self.include_stack.next()
+        self.include_stack
+            .next_spelled(&mut self.power)
+            .map(|(token, _)| token)
     }
 
     fn pragma(&mut self) {
@@ -942,10 +964,14 @@ impl<'ctx> Preprocessor<'ctx> {
             self.multiple_locations.insert(at.file, at);
         } else if name.as_str() == "optimize"
             && let (Some(Token![**]), Some(Token::Ident(mode, _))) = (args.next(), args.next())
-            && mode.as_str() == "off"
         {
-            self.power.disabled = true;
-            self.power.directives.insert(at.file);
+            match mode.as_str() {
+                "off" => self.power.disabled = true,
+                "on" if !self.context.sticky_power_optimization_off() => {
+                    self.power.disabled = false;
+                },
+                _ => {},
+            }
         }
     }
 
@@ -1486,7 +1512,8 @@ impl<'ctx> Preprocessor<'ctx> {
                         // The `[` and `(` open inside the arguments, `true` for `(`.
                         let mut open: Vec<bool> = Vec::new();
                         let close = loop {
-                            let Some((located, spelling)) = self.include_stack.next_spelled()
+                            let Some((located, spelling)) =
+                                self.include_stack.next_spelled(&mut self.power)
                             else {
                                 return Err(self.error("unexpected EOF"));
                             };
@@ -2130,7 +2157,7 @@ impl<'ctx> Iterator for Preprocessor<'ctx> {
                 self.empty_watch = None;
             }
 
-            if let Some((tok, _)) = self.include_stack.next_spelled() {
+            if let Some((tok, _)) = self.include_stack.next_spelled(&mut self.power) {
                 self.input_spaced = tok.spaced;
                 if matches!(tok.token, Token::InterpStringEnd(_)) && tok.end.line > tok.start.line {
                     self.context.note_token_end(tok.start, tok.end.line);

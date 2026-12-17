@@ -189,11 +189,13 @@ fn loaded_call_ext() {
 
 #[test]
 fn power_optimization_follows_the_directive_in_source_order() {
-    let ctx = dm::Context::default();
-    let pp = dm::Preprocessor::from_buffer(
-        &ctx,
-        "test.dm".into(),
-        r#"
+    let ops_for = |sticky_off: bool| {
+        let ctx = dm::Context::default();
+        ctx.set_sticky_power_optimization_off(sticky_off);
+        let pp = dm::Preprocessor::from_buffer(
+            &ctx,
+            "test.dm".into(),
+            r#"
 #define SQUARE(x) x ** 2
 #if 0
 #pragma optimize ** off
@@ -202,29 +204,47 @@ fn power_optimization_follows_the_directive_in_source_order() {
     SQUARE(x)
 #pragma optimize ** off
     SQUARE(x)
+#if 0
 #pragma optimize ** on
+#endif
+    x ** 2
+#pragma optimize ** on
+    SQUARE(x)
+#pragma optimize ** off
     x ** 2
 "#,
-    );
-    let mut parser = dm::Parser::new(&ctx, pp);
-    parser.enable_procs();
-    let tree = parser.parse_object_tree();
-    ctx.assert_success();
-    let proc = tree.root().get_proc("test").unwrap();
-    let code = proc.get().code.as_ref().unwrap();
-    let ops: Vec<_> = code
-        .iter()
-        .map(|stmt| match &stmt.elem {
-            Statement::Expr(Expression::BinaryOp { op, .. }) => *op,
-            other => panic!("{other:?}"),
-        })
-        .collect();
+        );
+        let mut parser = dm::Parser::new(&ctx, pp);
+        parser.enable_procs();
+        let tree = parser.parse_object_tree();
+        ctx.assert_success();
+        let proc = tree.root().get_proc("test").unwrap();
+        let code = proc.get().code.as_ref().unwrap();
+        code.iter()
+            .map(|stmt| match &stmt.elem {
+                Statement::Expr(Expression::BinaryOp { op, .. }) => *op,
+                other => panic!("{other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        ops,
+        ops_for(false),
         [
             BinaryOp::Pow,
             BinaryOp::PowUnoptimized,
-            BinaryOp::PowUnoptimized
+            BinaryOp::PowUnoptimized,
+            BinaryOp::Pow,
+            BinaryOp::PowUnoptimized,
+        ]
+    );
+    assert_eq!(
+        ops_for(true),
+        [
+            BinaryOp::Pow,
+            BinaryOp::PowUnoptimized,
+            BinaryOp::PowUnoptimized,
+            BinaryOp::PowUnoptimized,
+            BinaryOp::PowUnoptimized,
         ]
     );
 }

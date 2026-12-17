@@ -547,7 +547,7 @@ pub struct LocatedToken {
     /// comes directly before this token. DreamMaker does not read `a .b`,
     /// `a. b`, or `M.b` (where `M` is a macro) as a field access.
     pub spaced: bool,
-    /// A power operator emitted after `#pragma optimize ** off`.
+    /// A power operator emitted while `#pragma optimize ** off` is in effect.
     pub unoptimized_power: bool,
 }
 
